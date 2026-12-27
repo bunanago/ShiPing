@@ -87,6 +87,7 @@ namespace ShiPing
             menu.Font=new Font("Microsoft YaHei UI",10f);
             menu.ShowImageMargin=false;
             menu.Items.Add("区域截图",null,delegate{Post(()=>Take(CaptureMode.Region));});
+            menu.Items.Add("划词截图",null,delegate{Post(()=>Take(CaptureMode.Text));});
             menu.Items.Add("全屏截图",null,delegate{Post(()=>Take(CaptureMode.Screen));});
             menu.Items.Add("3 秒后框选",null,delegate{Post(()=>Take(CaptureMode.Delayed));});
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -202,6 +203,7 @@ namespace ShiPing
         {
             if(capturing || quitting || (shell!=null && shell.Blocked))return;
             capturing=true;
+            bool readText=false;
             bool restore=shell!=null && shell.Win.IsVisible && shell.Win.WindowState!=WindowState.Minimized;
             var display=Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
             try
@@ -213,7 +215,8 @@ namespace ShiPing
                 }
                 await Task.Delay(mode==CaptureMode.Delayed?3000:(restore?155:85));
                 if(quitting)return;
-                using(var image=DesktopCapture.Capture(mode,display))
+                bool recognize;
+                using(var image=DesktopCapture.Capture(mode,display,out recognize))
                 {
                     if(image==null)return;
                     // Nothing is persisted unless the user explicitly completes a selection.
@@ -222,13 +225,18 @@ namespace ShiPing
                     if(quitting)return;
                     shell.AddCaptured(shot);
                     restore=true;
+                    readText=recognize && shell.Current==shot;
                 }
             }
             catch(Exception ex){UI.Error(null,ex);}
             finally
             {
                 capturing=false;
-                if(restore && !quitting && shell!=null)shell.Show();
+                if(restore && !quitting && shell!=null)
+                {
+                    shell.Show();
+                    if(readText)shell.ReadNewCapture();
+                }
             }
         }
         void Exit()

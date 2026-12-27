@@ -60,6 +60,9 @@ namespace ShiPing
             entryLayer=new Canvas{ClipToBounds=true};
             Get<Grid>("Surface").Children.Add(entryLayer);
             Pad.Finish=CommitGesture;
+            // Only inspect the visible, rendered version including any redactions.
+            Pad.FitText=stroke=>Output==null?stroke.Box:
+                TextSwipe.OnPhoto(Output,Pad.Area,stroke,(float)Math.Min(2,1/ratio));
             Pad.TypeAt=StartTyping;
             Pad.Hint=Notify;
             Pad.Pan=(dx,dy)=>{
@@ -88,7 +91,7 @@ namespace ShiPing
             AddTool(Tool.Erase,"橡皮擦","擦除标注，露出原图");
             AddTool(Tool.Crop,"裁剪","拖动框选，保留选区");
             DivideTools();
-            AddTool(Tool.Ocr,"提取文字","在图上框选文字，离线识别并复制");
+            AddTool(Tool.Ocr,"提取文字","横划单行或框选多行，离线识别并复制");
             Link("Undo","Undo",null,"撤销  Ctrl + Z",()=>MoveHistory(-1));
             Link("Redo","Redo",null,"重做  Ctrl + Y",()=>MoveHistory(1));
             Link("Reset","Reset",null,"恢复原图，可撤销",()=>CommitGesture(new Edit{Kind=Tool.Reset}));
@@ -173,7 +176,7 @@ namespace ShiPing
             Pad.WidthPx=scale[weight];
             if(mode==Tool.Ocr || mode==Tool.Pan || mode==Tool.Crop || mode==Tool.Cover)
             {
-                string help=mode==Tool.Ocr?"在图上框选要识别的文字":mode==Tool.Pan?"拖动画布平移，滚动鼠标滚轮缩放":
+                string help=mode==Tool.Ocr?"横划一行文字，或拖框选择多行":mode==Tool.Pan?"拖动画布平移，滚动鼠标滚轮缩放":
                     mode==Tool.Crop?"拖动框选要保留的部分，松开裁剪":"拖动框选，用纯黑色块遮挡敏感信息";
                 var tip=UI.Label(help,13,false,"Quiet");
                 tip.Margin=new Thickness(6,0,12,0);props.Children.Add(tip);
@@ -437,16 +440,24 @@ namespace ShiPing
             EndTyping(true);
             Safe(()=>{Pasteboard.CopyImage(Output);Notify("已复制当前图片，可粘贴到聊天窗口");});
         }
-        void Ocr(D.Rectangle box)
+        internal void ReadNewCapture()
+        {
+            if(Output==null || Busy || Quitting)return;
+            Safe(()=>Ocr(new D.Rectangle(D.Point.Empty,Output.Size),true));
+        }
+        void Ocr(D.Rectangle box,bool fromCapture=false)
         {
             if(Output==null)return;
             using(var owned=Pixels.Crop(Output,box))
             {
                 Modal(()=>{
-                    var reader=new Recognition(Win,settings,owned);
+                    var reader=new Recognition(Win,settings,owned,fromCapture);
                     reader.Open();
+                    if(Quitting || Win.Dispatcher.HasShutdownStarted)return;
                     if(reader.Copied) Notify("文字已复制");
-                    else ChooseTool(Tool.Ocr);
+                    else if(fromCapture && reader.Retry)
+                        Win.Dispatcher.BeginInvoke(new Action(()=>{if(!Quitting)Request(CaptureMode.Text);}));
+                    else if(!fromCapture)ChooseTool(Tool.Ocr);
                 });
             }
         }

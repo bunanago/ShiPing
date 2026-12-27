@@ -186,7 +186,7 @@ namespace ShiPing
         {
             var result=new List<IStorageItem>();
             foreach(string file in files)
-                result.Add(await WindowsTask.Await(StorageFile.GetFileFromPathAsync(Path.GetFullPath(file))));
+                result.Add(await WindowsTask.Await(StorageFile.GetFileFromPathAsync(Path.GetFullPath(file))).ConfigureAwait(false));
             return result.ToArray();
         }
         public async Task ShowAsync(string[] files)

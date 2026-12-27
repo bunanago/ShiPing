@@ -93,7 +93,7 @@ namespace ShiPing
             Link("Minimize","Min",null,"最小化",()=>Win.WindowState=WindowState.Minimized);
             Link("Maximize","Max",null,"最大化",()=>Win.WindowState=Win.WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized);
             Link("Hide","Close",null,"隐藏到系统托盘",HideToTray);
-            Link("Snap","Capture","开始截图","拖动框选区域",()=>Request(CaptureMode.Region));
+            Link("Snap","Capture","开始截图","拖动框选，横划一行文字可直接提取",()=>Request(CaptureMode.Region));
             Link("SnapOptions","Down",null,"更多截图方式",CaptureMenu);
             Link("Filter","Filter",null,"筛选历史截图",FilterMenu);
             Link("Manage","More",null,"管理截图",ManageMenu);
@@ -255,6 +255,7 @@ namespace ShiPing
         void CaptureMenu()
         {
             new Menu().Item("区域截图","Capture",()=>Request(CaptureMode.Region))
+                .Item("划词截图","Ocr",()=>Request(CaptureMode.Text))
                 .Item("全屏截图","Screen",()=>Request(CaptureMode.Screen))
                 .Item("3 秒后框选","Clock",()=>Request(CaptureMode.Delayed))
                 .Item("截上次区域","Reset",()=>Request(CaptureMode.Last),!DesktopCapture.LastArea.IsEmpty)
@@ -426,7 +427,8 @@ namespace ShiPing
             var selected=List.SelectedItem as Shot;
             bool broken=selected!=null && selected.Broken;
             Get<TextBlock>("EmptyTitle").Text=broken?"这条记录无法打开":any && filter!=0?"此筛选下暂无截图":"截下这一刻";
-            Get<TextBlock>("EmptyHint").Text=broken?"原图或编辑记录缺失，已阻止输出这张图。":"框选截图，逐张标注，勾选后一起发送。";
+            Get<TextBlock>("EmptyHint").Text=broken?"原图或编辑记录缺失，已阻止输出这张图。":
+                any && filter!=0?"切换筛选条件或继续截图。":"拖动框选截图，横划一行文字即可提取。";
         }
         void DeleteShots(IList<Shot> targets)
         {

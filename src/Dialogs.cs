@@ -75,18 +75,23 @@ namespace ShiPing
             FontSize=16,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(12,10,12,10),SpellCheck={IsEnabled=false}};
         readonly TextBlock message=UI.Label("正在本机识别…",12,false,"Quiet");
         readonly Button copy;
+        readonly Action<string> copyText;
         List<ReadLanguage> installed;
         string tag;
         int generation;
         public bool Copied;
+        public bool Retry {get;private set;}
         internal Window Window {get{return sheet.Win;}}
         internal string Result {get{return text.Text;}}
-        public Recognition(Window parent,Preferences settings,D.Bitmap image)
+        public Recognition(Window parent,Preferences settings,D.Bitmap image,bool fromCapture=false,Action<string> copyText=null)
         {
             source=image;this.settings=settings;
-            sheet=new Sheet(parent,"提取文字","Ocr",590,529);
+            this.copyText=copyText??Pasteboard.CopyText;
+            sheet=new Sheet(parent,fromCapture?"划词截图 · 提取文字":"提取文字","Ocr",590,529);
             var layout=new DockPanel();
-            var preview=new Image{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly};
+            var preview=new Image{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.Both,
+                MaxWidth=image.Width*2.5,MaxHeight=image.Height*2.5};
+            RenderOptions.SetBitmapScalingMode(preview,BitmapScalingMode.HighQuality);
             using(var mini=Pixels.Thumb(image,1070,238)) preview.Source=Pixels.Source(mini);
             var frame=new Border{Height=133,Padding=new Thickness(9),CornerRadius=new CornerRadius(7),Child=preview};
             frame.SetResourceReference(Border.BackgroundProperty,"Mat");
@@ -99,9 +104,10 @@ namespace ShiPing
             text.SetResourceReference(Control.BackgroundProperty,"Surface");
             System.Windows.Automation.AutomationProperties.SetName(text,"可编辑的识别结果");
             layout.Children.Add(text);sheet.Body.Children.Add(layout);
-            sheet.Add("重新框选",null,"Outline",()=>sheet.Win.Close());
+            sheet.Add(fromCapture?"再划一次":"重新框选",null,"Outline",()=>{Retry=true;sheet.Win.Close();});
             copy=sheet.Add("复制文字","Copy","Primary",Copy);copy.IsEnabled=false;
-            var left=UI.Label("离线识别",12,false,"Quiet");DockPanel.SetDock(left,Dock.Left);sheet.Footer.Children.Add(left);
+            var left=UI.Label(fromCapture?"截图已保存  ·  离线识别":"离线识别",12,false,"Quiet");
+            DockPanel.SetDock(left,Dock.Left);sheet.Footer.Children.Add(left);
             text.TextChanged+=delegate{copy.IsEnabled=!String.IsNullOrWhiteSpace(text.Text) && !text.IsReadOnly;};
             text.SelectionChanged+=delegate{UI.SetIcon(copy,"Copy",text.SelectionLength>0?"复制选中":"复制文字",null,17);};
             language.Click+=delegate{
@@ -126,9 +132,10 @@ namespace ShiPing
         public void Open(){sheet.Win.ShowDialog();}
         public void Copy()
         {
+            if(!copy.IsEnabled || text.IsReadOnly || Copied)return;
             try
             {
-                Pasteboard.CopyText(text.SelectionLength==0?text.Text:text.SelectedText);
+                copyText(text.SelectionLength==0?text.Text:text.SelectedText);
                 Copied=true;sheet.Win.Close();
             }
             catch(Exception ex){UI.Error(sheet.Win,ex);}

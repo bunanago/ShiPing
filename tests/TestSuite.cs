@@ -142,7 +142,9 @@ namespace ShiPing
             var dir=Directory.CreateDirectory(Path.Combine(home,"export")).FullName;
             var first=Outbox.Export(ready,dir);var second=Outbox.Export(ready,dir);
             Check(first.Concat(second).Distinct().Count()==4 && Directory.GetFiles(dir).Length==4,"export does not overwrite existing images");
-            var staged=WindowsShare.Resolve(ready).GetAwaiter().GetResult();
+            var resolving=WindowsShare.Resolve(ready);
+            Check(resolving.Wait(TimeSpan.FromSeconds(12)),"resolve files even after a Windows Forms picker has closed");
+            var staged=resolving.GetAwaiter().GetResult();
             Check(staged.Length==2 && staged[0].Name==Path.GetFileName(ready[0]),"Windows share resolves local PNGs in order");
             using(var hwnd=new HwndSource(new HwndSourceParameters("ShiPing Share Test"){WindowStyle=0,Width=1,Height=1}))
             using(var manager=new WindowsShare(hwnd.Handle)) Check(manager!=null,"Windows share initialized (no external sending)");
@@ -164,6 +166,7 @@ namespace ShiPing
             Console.WriteLine("OCR languages: "+String.Join(", ",languages.Select(l=>l.Tag)));
             var zh=languages.FirstOrDefault(l=>l.Tag.StartsWith("zh-Hans"));
             if(zh==null){Console.WriteLine("  SKIP zh-Hans OCR fixtures (simplified Chinese OCR unavailable)");return;}
+            SwipeOcrTests(zh.Tag);
             using(var b=Samples.TestWords())
             {
                 var text=LocalOcr.ReadAsync(b,zh.Tag).GetAwaiter().GetResult();
@@ -208,8 +211,10 @@ namespace ShiPing
             var store=new HistoryStore(data);var options=Preferences.Load(data);
             var box=new Outbox(data,store);
             var win=new Shell(store,box,options,m=>{},k=>true,()=>{});
-            if(dump) DrawWindow(win.Win,"welcome",1156,754);
+            if(dump){SwipeScreens();DrawWindow(win.Win,"welcome",1156,754);}
             Check(win.Current==null && !win.Button("Send").IsEnabled,"empty app does not share anything");
+            Check(win.Get<W.Controls.TextBlock>("EmptyHint").Text.Contains("横划"),
+                "the first-run screen explains the gesture after the history list refreshes");
             Samples.Seed(store);
             foreach(var shot in store.Entries().Reverse()) win.AddCaptured(shot);
             Check(win.Items.Count==3 && win.Current.Edited && win.Chosen.Count==0,"new captures open for editing and stay unchecked");
@@ -283,6 +288,7 @@ namespace ShiPing
             win.SetRecording(false,false);
             if(dump && LocalOcr.Installed().Any(x=>x.Tag.StartsWith("zh-Hans")))
             {
+                SwipeResult(win.Win,options);
                 using(var doc=Samples.Document())
                 using(var selection=Pixels.Crop(doc,new Rectangle(40,182,500,134)))
                 {
@@ -312,7 +318,7 @@ namespace ShiPing
             {
                 var app=new W.Application{ShutdownMode=W.ShutdownMode.OnExplicitShutdown};
                 UI.Load(true);
-                GeometryTests();HistoryTests();StorageTests();RecordingTests();OcrTests();Screens(app,args.Contains("--screens"));
+                GeometryTests();SwipeTests();HistoryTests();StorageTests();RecordingTests();OcrTests();Screens(app,args.Contains("--screens"));
                 if(args.Contains("--video"))VideoTest(false);
                 if(args.Contains("--loopback"))VideoTest(true);
                 Console.WriteLine("PASS  "+count+" assertions.");

@@ -197,7 +197,7 @@
                         <StackPanel HorizontalAlignment="Center" Width="486" VerticalAlignment="Center">
                             <ContentControl x:Name="Art" HorizontalAlignment="Center" Width="324" Height="215"/>
                             <TextBlock x:Name="EmptyTitle" Text="截下这一刻" HorizontalAlignment="Center" FontWeight="DemiBold" FontSize="25" Margin="0,15,0,9"/>
-                            <TextBlock x:Name="EmptyHint" Text="框选截图，逐张标注，勾选后一起发送。" FontSize="14" Foreground="{DynamicResource Quiet}"
+                            <TextBlock x:Name="EmptyHint" FontSize="14" Foreground="{DynamicResource Quiet}"
                                        TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,26,0,0">
                                 <Button x:Name="Start" Height="43" Padding="23,7" FontSize="14" Style="{DynamicResource Primary}"/>

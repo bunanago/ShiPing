@@ -99,7 +99,8 @@ namespace ShiPing
             var quit=UI.ActionButton("退出拾屏","Power","Base",()=>{ExitRequested=true;sheet.Win.Close();});
             quit.SetResourceReference(Control.ForegroundProperty,"DangerInk");
             DockPanel.SetDock(quit,Dock.Left);sheet.Footer.Children.Add(quit);
-            var version=UI.Label("v1.0.0",12,false,"Minor");version.Margin=new Thickness(9,0,0,0);
+            var version=UI.Label("v"+typeof(SettingsPanel).Assembly.GetName().Version.ToString(3),12,false,"Minor");
+            version.Margin=new Thickness(9,0,0,0);
             DockPanel.SetDock(version,Dock.Left);sheet.Footer.Children.Add(version);
             sheet.Add("完成",null,"Primary",()=>sheet.Win.Close());
             if(recording)

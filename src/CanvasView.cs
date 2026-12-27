@@ -19,12 +19,14 @@ namespace ShiPing
         internal int WidthPx=4;
         internal Color Ink=UI.ColorOf("#FF495E");
         internal Action<Edit> Finish;
+        internal Func<Edit,D.Rectangle> FitText;
         internal Action<D.Point> TypeAt;
         internal Action<double,double> Pan;
         internal Action<int,Point> ZoomByWheel;
         internal Action<string> Hint;
         internal bool Drawing { get{return draft!=null || moving;} }
         Edit draft;
+        Edit adjustedText;
         bool moving;
         Point previous;
         Point hover;
@@ -42,13 +44,13 @@ namespace ShiPing
         {
             Cancel();
             Mode=mode;
-            Cursor=mode==Tool.Pan?Cursors.Hand:mode==Tool.Text?Cursors.IBeam:Cursors.Cross;
+            Cursor=mode==Tool.Pan?Cursors.Hand:mode==Tool.Text || mode==Tool.Ocr?Cursors.IBeam:Cursors.Cross;
             if(mode!=Tool.Erase) Unmarked=null;
             InvalidateVisual();
         }
         public void Cancel()
         {
-            draft=null; moving=false;
+            draft=null;adjustedText=null;moving=false;
             if(IsMouseCaptured) ReleaseMouseCapture();
             InvalidateVisual();
         }
@@ -111,6 +113,11 @@ namespace ShiPing
             }
             if(p.X==draft.X2 && p.Y==draft.Y2) return;
             draft.X2=p.X;draft.Y2=p.Y;
+            if(draft.Kind==Tool.Ocr && FitText!=null)
+            {
+                var r=FitText(draft);
+                adjustedText=new Edit{Kind=Tool.Ocr,X=r.Left,Y=r.Top,X2=r.Right,Y2=r.Bottom};
+            }
             if(draft.Points!=null) draft.Points.Add(new Pixel(p.X,p.Y));
         }
         protected override void OnMouseMove(MouseEventArgs e)
@@ -129,7 +136,7 @@ namespace ShiPing
         protected override void OnMouseLeave(MouseEventArgs e){base.OnMouseLeave(e);InvalidateVisual();}
         protected override void OnLostMouseCapture(MouseEventArgs e)
         {
-            base.OnLostMouseCapture(e);moving=false;draft=null;InvalidateVisual();
+            base.OnLostMouseCapture(e);moving=false;draft=null;adjustedText=null;InvalidateVisual();
         }
         protected override void OnMouseUp(MouseButtonEventArgs e)
         {
@@ -137,7 +144,7 @@ namespace ShiPing
             if(e.ChangedButton!=MouseButton.Left && e.ChangedButton!=MouseButton.Middle) return;
             if(moving){Cancel();return;}
             if(draft==null) return;
-            SetEnd(e.GetPosition(this));Edit result=draft;Cancel();e.Handled=true;
+            SetEnd(e.GetPosition(this));Edit result=adjustedText??draft;Cancel();e.Handled=true;
             var r=result.Box;
             if(result.Kind==Tool.Arrow && r.Width+r.Height<=3) return;
             if(result.Kind!=Tool.Arrow && !Freehand(result.Kind) && result.Kind!=Tool.Number && (r.Width<2 || r.Height<2))
@@ -170,7 +177,7 @@ namespace ShiPing
             double sx=box.Width/Area.Width,sy=box.Height/Area.Height;
             if(draft!=null)
             {
-                var op=draft.Shifted(-Area.X,-Area.Y);
+                var op=(adjustedText??draft).Shifted(-Area.X,-Area.Y);
                 var color=Ink;
                 if(Mode==Tool.Highlighter) color.A=105;
                 var brush=new SolidColorBrush(color);
@@ -205,9 +212,10 @@ namespace ShiPing
                         }
                         else dc.DrawRectangle(UI.Paint("#905A7086"),null,rect);
                         dc.DrawRectangle(null,new Pen(frame,1.65){DashStyle=Mode==Tool.Ocr?DashStyles.Dash:DashStyles.Solid},rect);
-                        var title=new FormattedText(r.Width+" × "+r.Height,System.Globalization.CultureInfo.CurrentCulture,
-                            FlowDirection.LeftToRight,new Typeface("Segoe UI"),12,Brushes.White,VisualTreeHelper.GetDpi(this).PixelsPerDip);
-                        double x=Math.Max(0,Math.Min(rect.Left,box.Width-title.Width-16)),y=rect.Top>=27?rect.Top-27:rect.Top;
+                        var title=new FormattedText(Mode==Tool.Ocr?"松开识别":r.Width+" × "+r.Height,System.Globalization.CultureInfo.CurrentCulture,
+                            FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),12,Brushes.White,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                        if(Mode==Tool.Ocr && (box.Width<title.Width+16 || (rect.Top<27 && box.Height-rect.Bottom<27)))break;
+                        double x=Math.Max(0,Math.Min(rect.Left,box.Width-title.Width-16)),y=rect.Top>=27?rect.Top-27:Mode==Tool.Ocr?rect.Bottom+3:rect.Top;
                         dc.DrawRoundedRectangle(badge,null,new Rect(x,y,title.Width+16,24),4,4);
                         dc.DrawText(title,new Point(x+8,y+3));break;
                 }
