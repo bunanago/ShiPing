@@ -140,6 +140,7 @@ namespace ShiPing
     {
         string library;
         internal readonly PictureOutput OutputFiles=new PictureOutput();
+        internal Action<string> RemoveDirectory {get;set;}
         readonly XmlSerializer serializer=new XmlSerializer(typeof(Scene));
         internal static readonly Regex ValidId=new Regex(@"^\d{8}_\d{6}_\d{7}_[a-f0-9]{32}$",RegexOptions.CultureInvariant);
         public string Home {get{return Path.GetDirectoryName(library);}}
@@ -308,7 +309,8 @@ namespace ShiPing
             if(owned)File.Move(shot.Picture,backup);
             try
             {
-                VbFiles.FileSystem.DeleteDirectory(shot.Folder,VbFiles.UIOption.OnlyErrorDialogs,
+                if(RemoveDirectory!=null)RemoveDirectory(shot.Folder);
+                else VbFiles.FileSystem.DeleteDirectory(shot.Folder,VbFiles.UIOption.OnlyErrorDialogs,
                     VbFiles.RecycleOption.SendToRecycleBin,VbFiles.UICancelOption.ThrowException);
             }
             catch

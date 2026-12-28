@@ -66,6 +66,7 @@ namespace ShiPing
                 {"Border","#35465A","#C8D7DC"},{"CheckOutline","#667F94","#89A1A9"},
                 {"Hover","#12B9D9F5","#10065350"},{"Press","#27B6E2FF","#20005852"},
                 {"PrimaryText","#082532","#FFFFFF"},{"DangerInk","#FF9198","#B52C39"},
+                {"DangerHover","#24FF6B78","#18C93644"},{"DangerPress","#3DFF6B78","#2CC93644"},
                 {"Dot","#243244","#D2DEE2"},{"Minor","#8194A7","#687F87"},
                 {"Ghost","#27394A","#E7EFF0"},{"Selection","#1B3D46","#D8F3ED"},
                 {"FocusLine","#307D7A","#77BEB1"},{"Notify","#E5FFF9","#15353E"},

@@ -309,6 +309,215 @@ namespace ShiPing
             }
             win.ReleasePhoto();
         }
+        static T FindChild<T>(W.DependencyObject root,string name=null) where T:W.FrameworkElement
+        {
+            if(root==null)return null;
+            var match=root as T;
+            if(match!=null && (name==null || match.Name==name))return match;
+            for(int i=0;i<W.Media.VisualTreeHelper.GetChildrenCount(root);i++)
+            {
+                var found=FindChild<T>(W.Media.VisualTreeHelper.GetChild(root,i),name);
+                if(found!=null)return found;
+            }
+            return null;
+        }
+        static void LayoutWindow(W.Window win,double width,double height)
+        {
+            var parent=(W.FrameworkElement)win.Content;
+            for(int pass=0;pass<3;pass++)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+                parent.InvalidateMeasure();
+                parent.Measure(new W.Size(width,height));
+                parent.Arrange(new W.Rect(0,0,width,height));
+                parent.UpdateLayout();
+            }
+        }
+        static W.Controls.Button DeleteButtonOf(Shell win,Shot item)
+        {
+            var row=win.List.ItemContainerGenerator.ContainerFromItem(item) as W.Controls.ListBoxItem;
+            Check(row!=null,"history row materialized for "+item.Title);
+            row.ApplyTemplate();row.UpdateLayout();
+            var button=FindChild<W.Controls.Button>(row,"DeleteItem");
+            Check(button!=null,"per-item delete button present on "+item.Title);
+            return button;
+        }
+        static void ClickItemDelete(W.Controls.Button button)
+        {
+            var down=new W.Input.MouseButtonEventArgs(W.Input.Mouse.PrimaryDevice,0,W.Input.MouseButton.Left){
+                RoutedEvent=W.UIElement.MouseLeftButtonDownEvent,Source=button};
+            button.RaiseEvent(down);
+            Check(down.Handled,"per-item delete button stops mouse down from selecting row");
+            var up=new W.Input.MouseButtonEventArgs(W.Input.Mouse.PrimaryDevice,0,W.Input.MouseButton.Left){
+                RoutedEvent=W.UIElement.MouseLeftButtonUpEvent,Source=button};
+            button.RaiseEvent(up);
+            button.RaiseEvent(new W.RoutedEventArgs(W.Controls.Primitives.ButtonBase.ClickEvent,button));
+        }
+        static void ItemDeleteTests()
+        {
+            string data=Path.Combine(home,"delete");
+            var store=new HistoryStore(data);
+            store.RemoveDirectory=dir=>Directory.Delete(dir,true);
+            var options=Preferences.Load(data);
+            var box=new Outbox(data,store);
+            var start=DateTime.Today.AddHours(10).AddMinutes(0).ToUniversalTime();
+            Shot broken,mid2,mid1,newest;
+            using(var bmp=Solid(320,200))
+            {
+                broken=store.Create(bmp,start);
+                mid2=store.Create(bmp,start.AddSeconds(10));
+                mid1=store.Create(bmp,start.AddSeconds(20));
+                newest=store.Create(bmp,start.AddSeconds(30));
+                var s1=store.Load(mid1).Next(Samples.Mark(Tool.Box,20,20,90,70,4,"#FF475D"));
+                using(var v=Painter.Flatten(bmp,s1))store.Save(mid1,s1,v);
+                var s2=store.Load(newest).Next(Samples.Mark(Tool.Arrow,30,30,140,90,5,"#FFDF48"));
+                using(var v=Painter.Flatten(bmp,s2)){store.Save(newest,s2,v);store.Rename(newest,s2,"单图删除测试",v);}
+            }
+            File.Delete(broken.Journal);
+            var win=new Shell(store,box,options,m=>{},k=>true,()=>{});
+            var prompts=new List<string>();
+            bool allowDelete=false;
+            win.ConfirmDelete=text=>{prompts.Add(text);return allowDelete;};
+            Check(win.Items.Count==4 && win.Current.Id==newest.Id,"isolated delete suite loaded four records");
+            var loadedNewest=win.Items[0];
+            var loadedMid1=win.Items[1];
+            var loadedMid2=win.Items[2];
+            var loadedBroken=win.Items[3];
+            Check(loadedBroken.Broken,"corrupt fixture marked broken");
+
+            // Verify per-item delete button geometry and non-overlap in wide and compact layouts
+            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+            var wideDelete=DeleteButtonOf(win,loadedNewest);
+            Check(wideDelete.Visibility==W.Visibility.Visible && wideDelete.ActualWidth>=24 && wideDelete.ActualHeight>=24,
+                "per-item delete button visible with usable hit target in wide layout");
+            win.AdaptTo(844);LayoutWindow(win.Win,844,522);
+            var compactRow=win.List.ItemContainerGenerator.ContainerFromItem(loadedNewest) as W.Controls.ListBoxItem;
+            var compactDelete=DeleteButtonOf(win,loadedNewest);
+            var compactGrid=FindChild<W.Controls.Grid>(compactRow);
+            var compactMeta=compactGrid.Children.OfType<W.Controls.StackPanel>().Single(p=>W.Controls.Grid.GetColumn(p)==2);
+            double metaRight=compactMeta.TranslatePoint(new W.Point(compactMeta.ActualWidth,0),compactRow).X;
+            double deleteLeft=compactDelete.TranslatePoint(new W.Point(0,0),compactRow).X;
+            Check(compactDelete.Visibility==W.Visibility.Visible && compactDelete.ActualWidth>=24 && compactDelete.ActualHeight>=24 &&
+                metaRight<=deleteLeft+0.5 && compactMeta.ActualWidth>=64,
+                "per-item delete button stays clear of timestamps and edited badge in compact layout");
+            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+
+            // Cancel confirmation leaves item, files, and selection intact
+            int selectionChanges=0;
+            win.List.SelectionChanged+=delegate{selectionChanges++;};
+            allowDelete=false;
+            ClickItemDelete(DeleteButtonOf(win,loadedMid2));
+            Check(prompts.Count==1 && prompts[0].Contains("1 张截图"),"single-item delete asks for confirmation");
+            Check(selectionChanges==0 && win.List.SelectedItem==loadedNewest && win.Current==loadedNewest,
+                "cancelling non-active delete never changes active selection");
+            Check(win.Items.Count==4 && Directory.Exists(loadedMid2.Folder) && File.Exists(loadedMid2.Picture),
+                "cancelling delete keeps item and files on disk");
+
+            // Delete non-active unchecked item without toggling checkbox or changing selection
+            allowDelete=true;
+            string mid2Folder=loadedMid2.Folder,mid2Picture=loadedMid2.Picture;
+            ClickItemDelete(DeleteButtonOf(win,loadedMid2));
+            LayoutWindow(win.Win,1156,754);
+            Check(selectionChanges==0 && win.List.SelectedItem==loadedNewest && win.Current==loadedNewest,
+                "deleting non-active item preserves active selection and editor");
+            Check(win.Items.Count==3 && !win.Items.Contains(loadedMid2) && win.Chosen.Count==0,
+                "non-active item removed without toggling checkbox");
+            Check(!Directory.Exists(mid2Folder) && !File.Exists(mid2Picture),
+                "non-active delete cleans history folder and managed PNG");
+            Check(win.Get<W.Controls.TextBlock>("HistoryCount").Text=="3","history count updated after non-active delete");
+
+            // Delete checked non-active item updates chosen count and Send button
+            loadedNewest.Chosen=true;loadedMid1.Chosen=true;
+            Check(win.Chosen.Count==2,"two items checked before deleting one");
+            string mid1Folder=loadedMid1.Folder,mid1Picture=loadedMid1.Picture;
+            ClickItemDelete(DeleteButtonOf(win,loadedMid1));
+            LayoutWindow(win.Win,1156,754);
+            Check(selectionChanges==0 && win.Current==loadedNewest && win.Chosen.Count==1 && win.Chosen[0]==loadedNewest,
+                "deleting checked non-active item updates checked list and keeps selection");
+            Check(!Directory.Exists(mid1Folder) && !File.Exists(mid1Picture),
+                "checked item folder and managed PNG removed");
+
+            // Delete broken non-active item (checkbox disabled, delete button enabled)
+            var brokenRow=win.List.ItemContainerGenerator.ContainerFromItem(loadedBroken) as W.Controls.ListBoxItem;
+            var brokenCheck=FindChild<W.Controls.CheckBox>(brokenRow);
+            var brokenDelete=DeleteButtonOf(win,loadedBroken);
+            Check(brokenCheck!=null && !brokenCheck.IsEnabled && brokenDelete.IsEnabled,
+                "broken item disables checkbox while keeping per-item delete enabled");
+            string brokenFolder=loadedBroken.Folder;
+            ClickItemDelete(brokenDelete);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.Current==loadedNewest && !Directory.Exists(brokenFolder),
+                "broken item deleted cleanly");
+
+            // Filtered view: deleting last matching item shows filtered empty state while keeping unfiltered item
+            Shot extra;
+            using(var bmp=Solid(240,160)) extra=store.Create(bmp,start.AddSeconds(40));
+            win.AddCaptured(extra);
+            Check(win.Items.Count==2 && win.Current==extra && win.Chosen.Count==1,"added second item while first stays checked");
+            win.Filter(3);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.List.Items.Count==1 && win.Current==loadedNewest,"checked filter shows only checked item");
+            string newestFolder=loadedNewest.Folder,newestPicture=loadedNewest.Picture;
+            ClickItemDelete(DeleteButtonOf(win,loadedNewest));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.List.Items.Count==0 && win.Current==null && win.Chosen.Count==0,
+                "deleting last filtered item clears selection and checked state while preserving hidden items");
+            Check(win.Get<W.Controls.StackPanel>("NoHistory").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("HistoryEmptyText").Text=="暂无符合条件的截图" &&
+                win.Button("AllAgain").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Visible,
+                "deleting last filtered item shows filtered empty state");
+            Check(!Directory.Exists(newestFolder) && !File.Exists(newestPicture),
+                "filtered active item folder and PNG removed");
+
+            // Failed recycle rolls back and keeps item and files intact
+            win.Filter(0);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.List.Items.Count==1 && win.Current==extra,"resetting filter restores remaining item");
+            store.RemoveDirectory=dir=>{throw new IOException("simulated lock");};
+            ClickItemDelete(DeleteButtonOf(win,extra));
+            Check(win.Items.Count==1 && win.Current==extra && Directory.Exists(extra.Folder) && File.Exists(extra.Picture),
+                "failed recycle preserves item and rolls back managed PNG");
+            Check(win.Get<W.Controls.TextBlock>("NoticeText").Text.Contains("未能"),
+                "failed recycle reports error notice");
+            store.RemoveDirectory=dir=>Directory.Delete(dir,true);
+
+            // Delete active item with in-progress text entry advances selection cleanly
+            Shot top;
+            using(var bmp=Solid(240,160)) top=store.Create(bmp,start.AddSeconds(50));
+            win.AddCaptured(top);
+            LayoutWindow(win.Win,1156,754);
+            win.ChooseTool(Tool.Text);win.StartTyping(new Point(20,20));
+            var activeInput=win.Get<W.Controls.Grid>("Surface").Children.OfType<W.Controls.Canvas>()
+                .SelectMany(c=>c.Children.OfType<W.Controls.TextBox>()).Single();
+            activeInput.Text="待删除草稿";
+            string topFolder=top.Folder,topPicture=top.Picture;
+            ClickItemDelete(DeleteButtonOf(win,top));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.List.SelectedItem==extra && win.Current==extra,
+                "deleting active item with open text input advances selection to remaining item");
+            Check(!Directory.Exists(topFolder) && !File.Exists(topPicture),
+                "deleted active item folder and managed PNG removed");
+
+            // Delete final remaining item transitions cleanly to empty state
+            string extraFolder=extra.Folder,extraPicture=extra.Picture;
+            ClickItemDelete(DeleteButtonOf(win,extra));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==0 && win.List.Items.Count==0 && win.List.SelectedIndex==-1 && win.Current==null && win.Output==null,
+                "deleting last remaining item clears list and editor");
+            Check(win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.StackPanel>("NoHistory").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("HistoryEmptyText").Text=="暂无截图" &&
+                win.Get<W.Controls.TextBlock>("HistoryCount").Text=="0" &&
+                !win.Get<W.Controls.CheckBox>("SelectAll").IsEnabled &&
+                !win.Button("Send").IsEnabled && !win.Button("Uncheck").IsEnabled,
+                "deleting last remaining item restores empty welcome state");
+            Check(!Directory.Exists(extraFolder) && !File.Exists(extraPicture),
+                "last item folder and managed PNG removed");
+            win.ReleasePhoto();
+        }
         [STAThread] public static int Main(string[] args)
         {
             Console.OutputEncoding=new UTF8Encoding(false);
@@ -318,7 +527,7 @@ namespace ShiPing
             {
                 var app=new W.Application{ShutdownMode=W.ShutdownMode.OnExplicitShutdown};
                 UI.Load(true);
-                GeometryTests();SwipeTests();HistoryTests();StorageTests();RecordingTests();OcrTests();Screens(app,args.Contains("--screens"));
+                GeometryTests();SwipeTests();HistoryTests();StorageTests();RecordingTests();OcrTests();Screens(app,args.Contains("--screens"));ItemDeleteTests();
                 if(args.Contains("--video"))VideoTest(false);
                 if(args.Contains("--loopback"))VideoTest(true);
                 Console.WriteLine("PASS  "+count+" assertions.");

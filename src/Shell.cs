@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -36,6 +37,7 @@ namespace ShiPing
         int filter;
         bool changing;
         internal bool Busy {get;private set;}
+        internal Func<string,bool> ConfirmDelete {get;set;}
         public bool Quitting;
         public bool Blocked {get{return Busy || !Win.IsEnabled;}}
         internal T Get<T>(string name) where T:class {return UI.Part<T>(Win,name);}
@@ -73,6 +75,7 @@ namespace ShiPing
             List.ItemsSource=view;
             List.SelectionChanged+=delegate{if(!changing)OpenPhoto(List.SelectedItem as Shot);};
             List.PreviewMouseRightButtonUp+=ListMenu;
+            List.AddHandler(ButtonBase.ClickEvent,new RoutedEventHandler(ItemButtonClick));
             Get<CheckBox>("SelectAll").Click+=delegate{
                 bool value=Get<CheckBox>("SelectAll").IsChecked==true;
                 SelectVisible(value);
@@ -131,7 +134,7 @@ namespace ShiPing
         }
         internal void AdaptTo(double w)
         {
-            double side=w<810?186:w<1000?221:248;
+            double side=w<810?214:w<1000?242:260;
             Get<ColumnDefinition>("SideColumn").Width=new GridLength(side);
             double buttonWidth=Math.Max(30,Math.Min(56,Math.Floor((w-side-78)/13)-2));
             foreach(var pair in toolButtons)
@@ -430,25 +433,41 @@ namespace ShiPing
             Get<TextBlock>("EmptyHint").Text=broken?"原图或编辑记录缺失，已阻止输出这张图。":
                 any && filter!=0?"切换筛选条件或继续截图。":"拖动框选截图，横划一行文字即可提取。";
         }
+        void ItemButtonClick(object sender,RoutedEventArgs e)
+        {
+            var button=e.OriginalSource as Button;
+            if(button==null || button.Name!="DeleteItem")return;
+            e.Handled=true;
+            var item=button.DataContext as Shot;
+            if(item!=null)DeleteShots(new[]{item});
+        }
         void DeleteShots(IList<Shot> targets)
         {
-            if(targets.Count==0)return;
+            var list=targets==null?null:targets.Where(s=>s!=null && Items.Contains(s)).Distinct().ToList();
+            if(list==null || list.Count==0)return;
             Modal(()=>{
-                if(!UI.Confirm(Win,"将 "+targets.Count+" 张截图、自动保存的 PNG 和编辑记录移入回收站？\n手动导出的副本会保留。"))return;
+                EndTyping(true);Pad.Cancel();
+                string prompt="将 "+list.Count+" 张截图、自动保存的 PNG 和编辑记录移入回收站？\n手动导出的副本会保留。";
+                bool ok=ConfirmDelete!=null?ConfirmDelete(prompt):UI.Confirm(Win,prompt);
+                if(!ok)return;
+                var active=List.SelectedItem as Shot;
                 int previous=List.SelectedIndex;
                 int failed=0;
                 changing=true;
                 try
                 {
-                    foreach(var item in targets)
+                    foreach(var item in list)
                     {
+                        if(!Items.Contains(item))continue;
                         try{store.Recycle(item);}
                         catch(Exception){failed++;continue;}
-                        item.Chosen=false;item.PropertyChanged-=ShotChanged;Items.Remove(item);
+                        item.Chosen=false;Chosen.Remove(item);item.PropertyChanged-=ShotChanged;Items.Remove(item);
                     }
+                    if(Current!=null && !Items.Contains(Current))ReleasePhoto();
+                    if(active!=null && List.Items.Contains(active))List.SelectedItem=active;
+                    else List.SelectedIndex=Math.Max(-1,Math.Min(previous,List.Items.Count-1));
                 }
                 finally{changing=false;}
-                if(!List.Items.Contains(Current))List.SelectedIndex=Math.Max(-1,Math.Min(previous,List.Items.Count-1));
                 OpenPhoto(List.SelectedItem as Shot);
                 UpdateStatus();Notify(failed==0?"已移入回收站":failed+" 张图片未能移入回收站");
             });

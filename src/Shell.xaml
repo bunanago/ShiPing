@@ -9,7 +9,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="52"/><RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition x:Name="SideColumn" Width="248"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="SideColumn" Width="260"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <Border Grid.ColumnSpan="2" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,0,0,1">
                 <Grid>
                     <StackPanel Orientation="Horizontal" Margin="18,0">
@@ -56,13 +56,13 @@
                             </StackPanel>
                         </Grid>
                     </StackPanel>
-                    <ListBox x:Name="Shots" Grid.Row="1" Margin="7,0,3,0" Background="Transparent" BorderThickness="0"
+                    <ListBox x:Name="Shots" Grid.Row="1" Margin="6,0,3,0" Background="Transparent" BorderThickness="0"
                         SelectionMode="Single" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                         VirtualizingPanel.ScrollUnit="Pixel" HorizontalContentAlignment="Stretch" AutomationProperties.Name="截图历史">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
-                                <Setter Property="Padding" Value="5,8,6,8"/><Setter Property="Margin" Value="1,2,4,2"/>
+                                <Setter Property="Padding" Value="5,8,4,8"/><Setter Property="Margin" Value="1,2,3,2"/>
                                 <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Cursor" Value="Hand"/>
                                 <Setter Property="Template">
                                     <Setter.Value><ControlTemplate TargetType="ListBoxItem">
@@ -84,7 +84,7 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid Background="Transparent" ToolTip="{Binding Description}" Height="56">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="78"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="26"/><ColumnDefinition Width="66"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <CheckBox IsChecked="{Binding Chosen,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" ToolTip="勾选后加入发送列表"
                                         AutomationProperties.Name="{Binding Description}">
                                         <CheckBox.Style><Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
@@ -94,11 +94,12 @@
                                     <Border Grid.Column="1" Background="{DynamicResource Surface}" CornerRadius="5" Padding="2" BorderThickness="1" BorderBrush="{DynamicResource Rule}">
                                         <Image Source="{Binding Thumb}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
                                     </Border>
-                                    <StackPanel Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <StackPanel Grid.Column="2" Margin="7,0,2,0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="DemiBold" TextTrimming="CharacterEllipsis"/>
-                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                            <TextBlock Text="{Binding DateLabel}" Foreground="{DynamicResource Quiet}" FontSize="11"/>
-                                            <TextBlock Text="已编辑" Foreground="{DynamicResource Green}" Margin="6,0,0,0" FontSize="11">
+                                        <Grid Margin="0,4,0,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding DateLabel}" Foreground="{DynamicResource Quiet}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Grid.Column="1" Text="已编辑" Foreground="{DynamicResource Green}" Margin="5,0,0,0" FontSize="11" TextTrimming="CharacterEllipsis">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
                                                         <Setter Property="Visibility" Value="Collapsed"/>
@@ -108,8 +109,19 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                        </StackPanel>
+                                        </Grid>
                                     </StackPanel>
+                                    <Button x:Name="DeleteItem" Grid.Column="3" Style="{DynamicResource ItemDelete}"
+                                            ToolTip="将这张截图移入回收站" AutomationProperties.Name="将这张截图移入回收站"
+                                            VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <Viewbox Width="16" Height="16" Stretch="Uniform" SnapsToDevicePixels="False">
+                                            <Canvas Width="24" Height="24" UseLayoutRounding="False">
+                                                <Path Data="M3,6 H21 M9,6 V3 H15 V6 M6,6 L7,21 H17 L18,6 M10,10 V17 M14,10 V17"
+                                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.85" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Button>
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
