@@ -80,6 +80,185 @@ namespace ShiPing
             var next=outbox.Prepare(new[]{new Choice(moved,false)});
             Check(next[0].StartsWith(Path.Combine(future,"Outbox")),"new shares use updated storage location");
             using(var b=Pixels.Load(next[0]))Check(b.GetPixel(17,17).R==0,"redaction present after changing drives");
+            TrashStorageTests();
+        }
+        static void TrashStorageTests()
+        {
+            string origin=Path.Combine(home,"trash-origin"),migrated=Path.Combine(home,"trash-migrated");
+            var store=new HistoryStore(origin);
+            Check(store.Trash==Path.Combine(origin,"Trash"),"trash folder lives under managed storage root");
+            Check(store.TrashCount()==0 && store.TrashEntries().Count==0,"new store starts with empty trash");
+            Check(store.ClearTrash()==0,"clearing empty trash is a safe no-op");
+            string missingValidId="20260803_092342_1800000_"+new string('a',32);
+            Check(!store.PermanentDeleteFromTrash(missingValidId),"permanent delete of absent valid id returns false");
+            Throws(()=>store.PermanentDeleteFromTrash(@"..\History"),"permanent delete rejects path traversal id");
+            Throws(()=>store.RestoreFromTrash(@"..\History"),"restore rejects path traversal id");
+            Throws(()=>store.RestoreFromTrash(missingValidId),"restore rejects missing trashed id");
+            Throws(()=>StorageLocation.Validate(store,Path.Combine(store.Trash,"nested")),"cannot put new library inside trash");
+
+            var instant=new DateTime(2026,8,3,9,23,42,180,DateTimeKind.Utc);
+            Shot shotA,shotB,shotC,brokenShot,lockedShot;
+            using(var bmp=Solid(300,200))
+            {
+                shotA=store.Create(bmp,instant);
+                shotB=store.Create(bmp,instant.AddSeconds(10));
+                shotC=store.Create(bmp,instant.AddSeconds(20));
+                brokenShot=store.Create(bmp,instant.AddSeconds(30));
+                lockedShot=store.Create(bmp,instant.AddSeconds(40));
+
+                var sceneA=store.Load(shotA);
+                store.Rename(shotA,sceneA,"会议纪要",bmp);
+                sceneA=sceneA.Next(Samples.Mark(Tool.Cover,0,0,72,56,3,"#000000"));
+                sceneA=sceneA.Next(Samples.Mark(Tool.Box,100,20,160,80,4,"#FF0000"));
+                var steppedA=sceneA.Jump(-1);
+                store.OutputFiles.Background=true;
+                using(var view=Painter.Flatten(bmp,steppedA)) store.Save(shotA,steppedA,view);
+            }
+            File.Delete(brokenShot.Journal);
+            brokenShot=store.Entries().Single(x=>x.Id==brokenShot.Id);
+            Check(brokenShot.Broken,"broken shot fixture prepared");
+
+            // Access thumbnail before moving to trash to confirm zero disk handle lock.
+            Check(shotA.Thumb!=null,"active thumbnail loads cleanly before soft-delete");
+            string shotAOriginalFolder=shotA.Folder,shotAOriginalPic=shotA.Picture;
+            var t1=new DateTime(2026,8,4,10,0,0,DateTimeKind.Utc);
+            var trashedA=store.MoveToTrash(shotA,t1);
+            Check(!Directory.Exists(shotAOriginalFolder) && !File.Exists(shotAOriginalPic),
+                "soft-delete moves history folder and managed PNG out of active locations");
+            Check(!store.Entries().Any(x=>x.Id==shotA.Id),"active Entries excludes soft-deleted shot");
+            Check(trashedA.Id==shotA.Id && trashedA.Title=="会议纪要" && trashedA.FileLabel=="会议纪要" &&
+                trashedA.Edited && !trashedA.Broken && trashedA.HasPicture && trashedA.OriginalPictureName=="会议纪要" &&
+                trashedA.DeletedUtc==t1 && File.Exists(trashedA.TrashedPicture) && File.Exists(trashedA.MetaFile) &&
+                trashedA.Thumb!=null,"trashed shot exposes metadata, edited flag, files, and unlocked thumbnail");
+
+            // Soft-delete shotB (newer), shotC (with externally modified PNG), and brokenShot (oldest deleted).
+            var t2=t1.AddMinutes(5);
+            var trashedB=store.MoveToTrash(shotB,t2);
+            File.WriteAllText(shotC.Picture,"external user edit");
+            var t3=t1.AddMinutes(10);
+            var trashedC=store.MoveToTrash(shotC,t3);
+            Check(!trashedC.HasPicture && File.Exists(shotC.Picture) && File.ReadAllText(shotC.Picture)=="external user edit",
+                "soft-delete preserves externally modified PNG untouched");
+            var t0=t1.AddMinutes(-5);
+            var trashedBroken=store.MoveToTrash(brokenShot,t0);
+            Check(trashedBroken.Broken && trashedBroken.DateLabel=="记录不可用" && !trashedBroken.HasPicture,
+                "broken shot soft-deletes cleanly into trash");
+
+            // Reload persistence in a fresh HistoryStore instance.
+            var reloaded=new HistoryStore(origin);
+            Check(reloaded.Entries().Select(x=>x.Id).SequenceEqual(new[]{lockedShot.Id}),
+                "fresh HistoryStore loads only active shots, never trashed ones");
+            var loadedTrash=reloaded.TrashEntries();
+            Check(reloaded.TrashCount()==4 && loadedTrash.Count==4,"trash count and entries survive reload");
+            Check(loadedTrash[0].Id==shotC.Id && loadedTrash[1].Id==shotB.Id && loadedTrash[2].Id==shotA.Id && loadedTrash[3].Id==brokenShot.Id,
+                "trash entries sort newest-deleted first across reload");
+            Check(loadedTrash[2].Title=="会议纪要" && loadedTrash[2].Edited && loadedTrash[2].DeletedUtc==t1 && loadedTrash[2].Thumb!=null,
+                "reloaded trashed shot retains title, edit flag, deletion timestamp, and thumbnail");
+
+            // Rollback on failed directory move preserves active shot and managed PNG.
+            reloaded.MoveDirectory=(src,dst)=>{throw new IOException("simulated lock");};
+            Throws(()=>reloaded.MoveToTrash(lockedShot),"failed move throws on soft-delete");
+            reloaded.MoveDirectory=null;
+            Check(Directory.Exists(lockedShot.Folder) && File.Exists(lockedShot.Picture) &&
+                PictureOutput.Owned(lockedShot,lockedShot.Picture) &&
+                !File.Exists(Path.Combine(lockedShot.Folder,HistoryStore.TrashMetaFile)) &&
+                !File.Exists(Path.Combine(lockedShot.Folder,HistoryStore.TrashPictureFile)) &&
+                reloaded.TrashCount()==4,"failed soft-delete rolls back PNG and staging metadata cleanly");
+
+            // Lossless restore without collision.
+            var restoredA=reloaded.RestoreFromTrash(shotA.Id);
+            Check(!Directory.Exists(trashedA.Folder) && Directory.Exists(restoredA.Folder) && File.Exists(restoredA.Picture),
+                "restore moves folder back to History and PNG back to 截图");
+            Check(!File.Exists(Path.Combine(restoredA.Folder,HistoryStore.TrashMetaFile)) &&
+                !File.Exists(Path.Combine(restoredA.Folder,HistoryStore.TrashPictureFile)),
+                "restore removes trash metadata and staged picture from active folder");
+            Check(restoredA.Title=="会议纪要" && restoredA.FileLabel=="会议纪要" && restoredA.Edited &&
+                PictureOutput.Owned(restoredA,restoredA.Picture),"restored shot preserves title, edited flag, and PNG ownership");
+            var restoredSceneA=reloaded.Load(restoredA);
+            Check(restoredSceneA.CanUndo && restoredSceneA.CanRedo,"restore preserves full undo and redo history");
+            using(var pic=Pixels.Load(restoredA.Picture))
+                Check(pic.GetPixel(17,17).R==0,"restored managed PNG preserves flushed edits");
+
+            // Delete again + restore with filename collision -> graceful suffixing.
+            var trashedA2=reloaded.MoveToTrash(restoredA,t3.AddMinutes(1));
+            Check(trashedA2.Id==restoredA.Id && File.Exists(trashedA2.TrashedPicture) && !File.Exists(restoredA.Picture),
+                "re-deleting restored shot moves it back into trash cleanly");
+            string occupiedPath=Path.Combine(reloaded.Pictures,"会议纪要.png");
+            File.WriteAllText(occupiedPath,"occupied by another file");
+            var collidedA=reloaded.RestoreFromTrash(restoredA.Id);
+            Check(File.ReadAllText(occupiedPath)=="occupied by another file",
+                "restore collision preserves existing file in 截图");
+            Check(collidedA.FileLabel=="会议纪要 (2)" && collidedA.Title=="会议纪要 (2)" &&
+                File.Exists(collidedA.Picture) && PictureOutput.Owned(collidedA,collidedA.Picture),
+                "restore collision suffixes filename and updates managed ownership");
+            var reloadedCollided=new HistoryStore(origin).Entries().Single(x=>x.Id==shotA.Id);
+            Check(reloadedCollided.FileLabel=="会议纪要 (2)" && reloaded.Load(reloadedCollided).CanRedo,
+                "collided restore name and edit history persist across reload");
+
+            // Restore externally-modified-PNG shot and broken shot.
+            var restoredC=reloaded.RestoreFromTrash(shotC.Id);
+            Check(File.ReadAllText(restoredC.Picture)=="external user edit",
+                "restoring shot without trashed PNG keeps external file untouched");
+            var restoredBroken=reloaded.RestoreFromTrash(brokenShot.Id);
+            Check(restoredBroken.Broken && Directory.Exists(restoredBroken.Folder) &&
+                !File.Exists(Path.Combine(restoredBroken.Folder,HistoryStore.TrashMetaFile)),
+                "restoring broken shot returns it cleanly to active history");
+
+            // Location migration includes trashed items and ignores stray files inside trash folders.
+            var trashedA3=reloaded.MoveToTrash(reloadedCollided,t3.AddMinutes(2));
+            File.WriteAllText(Path.Combine(trashedB.Folder,"stray.txt"),"do not copy");
+            StorageLocation.Validate(reloaded,migrated);
+            StorageLocation.CopyLibrary(reloaded,migrated,CancellationToken.None,null);
+            Check(Directory.Exists(trashedA3.Folder) && Directory.Exists(trashedB.Folder),
+                "migration retains original trashed copies");
+            var migratedStore=new HistoryStore(migrated);
+            var migratedTrash=migratedStore.TrashEntries();
+            Check(migratedStore.TrashCount()==2 && migratedTrash.Count==2 &&
+                migratedTrash[0].Id==shotA.Id && migratedTrash[1].Id==shotB.Id,
+                "migrated library preserves trashed items and deletion order");
+            Check(!File.Exists(Path.Combine(migratedTrash[1].Folder,"stray.txt")),
+                "migration copies only known managed files from trash");
+            var restoredInMigrated=migratedStore.RestoreFromTrash(shotA.Id);
+            Check(restoredInMigrated.Picture.StartsWith(migratedStore.Pictures,StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(restoredInMigrated.Picture) && PictureOutput.Owned(restoredInMigrated,restoredInMigrated.Picture) &&
+                migratedStore.Load(restoredInMigrated).CanRedo,
+                "trashed shot restored after migration lands in new Pictures folder with edits intact");
+
+            // Permanent single delete handles read-only files and nested subdirectories directly on disk.
+            var remainingTrashedB=migratedStore.TrashEntries().Single(x=>x.Id==shotB.Id);
+            Check(remainingTrashedB.Thumb!=null,"trashed thumbnail accessed right before permanent delete");
+            foreach(var file in new[]{remainingTrashedB.Original,remainingTrashedB.Journal,remainingTrashedB.TrashedPicture,remainingTrashedB.MetaFile})
+                File.SetAttributes(file,FileAttributes.ReadOnly);
+            string nestedReadOnlyDir=Path.Combine(remainingTrashedB.Folder,"nested");
+            Directory.CreateDirectory(nestedReadOnlyDir);
+            string nestedReadOnlyFile=Path.Combine(nestedReadOnlyDir,"stubborn.dat");
+            File.WriteAllText(nestedReadOnlyFile,"locked");
+            File.SetAttributes(nestedReadOnlyFile,FileAttributes.ReadOnly);
+            File.SetAttributes(nestedReadOnlyDir,FileAttributes.ReadOnly);
+            Check(migratedStore.PermanentDeleteFromTrash(shotB.Id),
+                "permanent single delete succeeds even with read-only files and subfolders");
+            Check(!Directory.Exists(remainingTrashedB.Folder) && !File.Exists(remainingTrashedB.Original) &&
+                !File.Exists(remainingTrashedB.TrashedPicture) && migratedStore.TrashCount()==0,
+                "permanent single delete wipes all trashed files completely from disk");
+            Check(!migratedStore.PermanentDeleteFromTrash(shotB.Id),
+                "repeating permanent delete on already-removed id is a safe no-op");
+
+            // ClearTrash permanently deletes all trashed items while sparing unrelated folders.
+            var activeInMigrated=migratedStore.Entries().Where(x=>!x.Broken).Take(2).ToList();
+            Check(activeInMigrated.Count==2,"two active shots available for clear-trash test");
+            var clear1=migratedStore.MoveToTrash(activeInMigrated[0]);
+            var clear2=migratedStore.MoveToTrash(activeInMigrated[1]);
+            File.SetAttributes(clear1.Original,FileAttributes.ReadOnly);
+            string unrelatedDir=Path.Combine(migratedStore.Trash,"keep-unrelated");
+            Directory.CreateDirectory(unrelatedDir);
+            string unrelatedFile=Path.Combine(unrelatedDir,"note.txt");
+            File.WriteAllText(unrelatedFile,"keep");
+            Check(migratedStore.ClearTrash()==2,"clear trash removes both trashed items");
+            Check(!Directory.Exists(clear1.Folder) && !Directory.Exists(clear2.Folder) &&
+                migratedStore.TrashCount()==0 && migratedStore.TrashEntries().Count==0,
+                "clear trash permanently removes all trashed shot folders from disk");
+            Check(File.Exists(unrelatedFile),"clear trash leaves unrelated directories untouched");
+            Check(migratedStore.ClearTrash()==0,"second clear trash returns zero");
         }
         static void RecordingTests()
         {

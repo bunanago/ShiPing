@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
@@ -36,8 +37,14 @@ namespace ShiPing
         readonly string[] filterLabels={"历史记录","今天","已编辑","已勾选"};
         int filter;
         bool changing;
+        sealed class DeleteBatch
+        {
+            public readonly List<string> Ids;
+            public DeleteBatch(IEnumerable<string> ids){Ids=new List<string>(ids);}
+        }
+        readonly List<DeleteBatch> deletedStack=new List<DeleteBatch>();
+        internal int UndoDepth {get{return deletedStack.Count;}}
         internal bool Busy {get;private set;}
-        internal Func<string,bool> ConfirmDelete {get;set;}
         public bool Quitting;
         public bool Blocked {get{return Busy || !Win.IsEnabled;}}
         internal T Get<T>(string name) where T:class {return UI.Part<T>(Win,name);}
@@ -98,6 +105,18 @@ namespace ShiPing
             Link("Hide","Close",null,"隐藏到系统托盘",HideToTray);
             Link("Snap","Capture","开始截图","拖动框选，横划一行文字可直接提取",()=>Request(CaptureMode.Region));
             Link("SnapOptions","Down",null,"更多截图方式",CaptureMenu);
+            Get<ContentControl>("TrashHistoryIcon").Content=UI.Symbol("TrashHistory",18);
+            Button("TrashHistory").Click+=delegate{Safe(OpenTrash);};
+            var undoBtn=Button("UndoDelete");
+            var undoCaption=UI.Caption("Undo","撤回",13);
+            ((TextBlock)undoCaption.Children[1]).Margin=new Thickness(4,0,0,0);
+            undoBtn.Content=undoCaption;
+            AutomationProperties.SetName(undoBtn,"撤回");
+            undoBtn.ToolTip="撤回上一次删除";
+            undoBtn.Click+=delegate{Safe(UndoLastDelete);};
+            var dismissBtn=Button("DismissUndoDelete");
+            UI.SetIcon(dismissBtn,"Close",null,"隐藏撤回提示",12);
+            dismissBtn.Click+=delegate{Safe(DismissUndo);};
             Link("Filter","Filter",null,"筛选历史截图",FilterMenu);
             Link("Manage","More",null,"管理截图",ManageMenu);
             Link("Send","Send","发送所选","查看顺序和版本后，再选择发送方式",ShowReview);
@@ -218,7 +237,7 @@ namespace ShiPing
             try
             {
                 foreach(var row in Items)row.PropertyChanged-=ShotChanged;
-                Items.Clear();Chosen.Clear();filter=0;view.Refresh();
+                Items.Clear();Chosen.Clear();deletedStack.Clear();filter=0;view.Refresh();
             }
             finally{changing=false;}
             LoadList();
@@ -275,8 +294,11 @@ namespace ShiPing
         }
         void ManageMenu()
         {
+            int trashed=SafeTrashCount();
+            string trashLabel=trashed>0?"历史删除 ("+trashed+")":"历史删除";
             new Menu().Item("打开图片…","Folder",Import)
                 .Item("勾选今天的截图","Clock",()=>AddToday(),Items.Count!=0)
+                .Item(trashLabel,"TrashHistory",OpenTrash)
                 .Item("管理存储","Settings",OpenSettings)
                 .Line().Item("删除已勾选的截图","Trash",()=>DeleteShots(Chosen.ToList()),Chosen.Count>0)
                 .Show(Button("Manage"));
@@ -295,7 +317,7 @@ namespace ShiPing
                 .Item("复制当前图片","Copy",CopyCurrent,!item.Broken)
                 .Item("提取文字","Ocr",()=>ChooseTool(Tool.Ocr),!item.Broken)
                 .Item("另存为…","Save",SaveCurrent,!item.Broken)
-                .Line().Item("移入回收站","Trash",()=>DeleteShots(new[]{item})).Show(container);
+                .Line().Item("删除","Trash",()=>DeleteShots(new[]{item})).Show(container);
         }
         void Import()
         {
@@ -432,6 +454,51 @@ namespace ShiPing
             Get<TextBlock>("EmptyTitle").Text=broken?"这条记录无法打开":any && filter!=0?"此筛选下暂无截图":"截下这一刻";
             Get<TextBlock>("EmptyHint").Text=broken?"原图或编辑记录缺失，已阻止输出这张图。":
                 any && filter!=0?"切换筛选条件或继续截图。":"拖动框选截图，横划一行文字即可提取。";
+            UpdateTrashBadge();
+            UpdateUndoBar();
+        }
+        int SafeTrashCount()
+        {
+            try{return store.TrashCount();}
+            catch(Exception){return 0;}
+        }
+        void UpdateTrashBadge()
+        {
+            int trashed=SafeTrashCount();
+            var btn=Button("TrashHistory");
+            var badge=Get<Border>("TrashBadge");
+            var countText=Get<TextBlock>("TrashBadgeText");
+            if(trashed>0)
+            {
+                countText.Text=trashed>99?"99+":trashed.ToString();
+                badge.Visibility=Visibility.Visible;
+                string label="历史删除 ("+trashed+")";
+                btn.ToolTip=label;
+                AutomationProperties.SetName(btn,label);
+                btn.SetResourceReference(Control.ForegroundProperty,"Ink");
+            }
+            else
+            {
+                badge.Visibility=Visibility.Collapsed;
+                btn.ToolTip="历史删除";
+                AutomationProperties.SetName(btn,"历史删除");
+                btn.SetResourceReference(Control.ForegroundProperty,"Quiet");
+            }
+        }
+        void UpdateUndoBar()
+        {
+            var bar=Get<Border>("UndoDeleteBar");
+            if(deletedStack.Count==0)
+            {
+                bar.Visibility=Visibility.Collapsed;
+                return;
+            }
+            var top=deletedStack[deletedStack.Count-1];
+            Get<TextBlock>("UndoDeleteText").Text="已删除 "+top.Ids.Count+" 张";
+            Button("UndoDelete").ToolTip=deletedStack.Count>1
+                ?"撤回上一次删除（还可撤回 "+deletedStack.Count+" 步）"
+                :"撤回上一次删除";
+            bar.Visibility=Visibility.Visible;
         }
         void ItemButtonClick(object sender,RoutedEventArgs e)
         {
@@ -441,17 +508,15 @@ namespace ShiPing
             var item=button.DataContext as Shot;
             if(item!=null)DeleteShots(new[]{item});
         }
-        void DeleteShots(IList<Shot> targets)
+        internal void DeleteShots(IList<Shot> targets)
         {
             var list=targets==null?null:targets.Where(s=>s!=null && Items.Contains(s)).Distinct().ToList();
             if(list==null || list.Count==0)return;
             Modal(()=>{
                 EndTyping(true);Pad.Cancel();
-                string prompt="将 "+list.Count+" 张截图、自动保存的 PNG 和编辑记录移入回收站？\n手动导出的副本会保留。";
-                bool ok=ConfirmDelete!=null?ConfirmDelete(prompt):UI.Confirm(Win,prompt);
-                if(!ok)return;
                 var active=List.SelectedItem as Shot;
                 int previous=List.SelectedIndex;
+                var moved=new List<string>();
                 int failed=0;
                 changing=true;
                 try
@@ -459,8 +524,9 @@ namespace ShiPing
                     foreach(var item in list)
                     {
                         if(!Items.Contains(item))continue;
-                        try{store.Recycle(item);}
+                        try{store.MoveToTrash(item);}
                         catch(Exception){failed++;continue;}
+                        moved.Add(item.Id);
                         item.Chosen=false;Chosen.Remove(item);item.PropertyChanged-=ShotChanged;Items.Remove(item);
                     }
                     if(Current!=null && !Items.Contains(Current))ReleasePhoto();
@@ -469,7 +535,113 @@ namespace ShiPing
                 }
                 finally{changing=false;}
                 OpenPhoto(List.SelectedItem as Shot);
-                UpdateStatus();Notify(failed==0?"已移入回收站":failed+" 张图片未能移入回收站");
+                if(moved.Count>0)deletedStack.Add(new DeleteBatch(moved));
+                UpdateStatus();
+                if(failed>0)Notify(failed+" 张图片未能删除");
+            });
+        }
+        void InsertRestored(IList<Shot> restored)
+        {
+            if(restored==null || restored.Count==0)return;
+            EndTyping(true);Pad.Cancel();
+            Shot focus=null;
+            changing=true;
+            try
+            {
+                var added=new List<Shot>();
+                foreach(var shot in restored)
+                {
+                    if(shot==null)continue;
+                    var existing=Items.FirstOrDefault(x=>String.Equals(x.Id,shot.Id,StringComparison.OrdinalIgnoreCase));
+                    if(existing!=null){added.Add(existing);continue;}
+                    shot.PropertyChanged+=ShotChanged;
+                    int index=0;
+                    while(index<Items.Count && StringComparer.Ordinal.Compare(Items[index].Id,shot.Id)>0)index++;
+                    Items.Insert(index,shot);
+                    added.Add(shot);
+                }
+                if(filter!=0 && !added.Any(Match))filter=0;
+                view.Refresh();
+                focus=added.OrderByDescending(s=>s.Id,StringComparer.Ordinal).FirstOrDefault(s=>List.Items.Contains(s));
+                if(focus!=null)List.SelectedItem=focus;
+            }
+            finally{changing=false;}
+            if(focus!=null)
+            {
+                OpenPhoto(focus);
+                List.ScrollIntoView(focus);
+            }
+            UpdateStatus();
+        }
+        internal void UndoLastDelete()
+        {
+            if(deletedStack.Count==0)return;
+            Modal(()=>{
+                EndTyping(true);Pad.Cancel();
+                var batch=deletedStack[deletedStack.Count-1];
+                deletedStack.RemoveAt(deletedStack.Count-1);
+                var restored=new List<Shot>();
+                int failed=0;
+                foreach(var id in batch.Ids)
+                {
+                    try
+                    {
+                        var shot=store.RestoreFromTrash(id);
+                        if(shot!=null)restored.Add(shot);
+                    }
+                    catch(DirectoryNotFoundException){}
+                    catch(Exception){failed++;}
+                }
+                if(restored.Count>0)InsertRestored(restored);
+                else UpdateStatus();
+                if(failed>0)Notify(failed+" 张截图未能撤回");
+                else if(restored.Count>0)Notify(restored.Count==1?"已撤回删除":"已撤回 "+restored.Count+" 张截图");
+                else Notify("没有可撤回的截图");
+            });
+        }
+        internal void DismissUndo()
+        {
+            deletedStack.Clear();
+            UpdateUndoBar();
+        }
+        internal void PruneUndoIds(IEnumerable<string> ids)
+        {
+            if(ids==null)return;
+            var set=new HashSet<string>(ids,StringComparer.OrdinalIgnoreCase);
+            if(set.Count==0)return;
+            for(int i=deletedStack.Count-1;i>=0;i--)
+            {
+                deletedStack[i].Ids.RemoveAll(id=>set.Contains(id));
+                if(deletedStack[i].Ids.Count==0)deletedStack.RemoveAt(i);
+            }
+            UpdateUndoBar();
+        }
+        internal TrashDialog CreateTrashDialog()
+        {
+            return new TrashDialog(Win,store,
+                restored=>{
+                    PruneUndoIds(new[]{restored.Id});
+                    InsertRestored(new[]{restored});
+                    Notify("已恢复截图");
+                },
+                deletedId=>{
+                    PruneUndoIds(new[]{deletedId});
+                    UpdateTrashBadge();
+                },
+                ()=>{
+                    deletedStack.Clear();
+                    UpdateUndoBar();
+                    UpdateTrashBadge();
+                });
+        }
+        void OpenTrash()
+        {
+            EndTyping(true);Pad.Cancel();
+            Modal(()=>{
+                var dialog=CreateTrashDialog();
+                dialog.Open();
+                if(Quitting || !Win.IsLoaded || Win.Dispatcher.HasShutdownStarted)return;
+                UpdateStatus();
             });
         }
         void ShowReview()

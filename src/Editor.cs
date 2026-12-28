@@ -99,7 +99,7 @@ namespace ShiPing
             Link("ZoomIn","Plus",null,"放大",()=>Zoom(1.25,null));
             Link("Fit","Fit",null,"适应窗口",FitToWindow);
             Button("Percent").Click+=delegate{if(Current!=null)Zoom(1/(ratio*Density),null);};
-            Link("Delete","Trash",null,"将当前截图移入回收站",()=>{if(Current!=null)DeleteShots(new[]{Current});});
+            Link("Delete","Trash",null,"删除当前截图  Delete",()=>{if(Current!=null)DeleteShots(new[]{Current});});
             Link("Save","Save","另存为","将当前效果保存为 PNG  Ctrl + S",SaveCurrent);
             Link("Copy","Copy","复制当前","复制当前图片  Ctrl + C",CopyCurrent);
             ChooseTool(Tool.Arrow);
@@ -400,8 +400,13 @@ namespace ShiPing
         }
         void EditorKeys(object sender,KeyEventArgs e)
         {
-            if(entry!=null || Busy || imageName.IsKeyboardFocusWithin) return;
+            if(entry!=null || Busy || imageName.IsKeyboardFocusWithin || Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
             if(e.Key==Key.Escape && Pad.Drawing){Pad.Cancel();e.Handled=true;return;}
+            if(e.Key==Key.Delete && Keyboard.Modifiers==ModifierKeys.None && !Pad.Drawing)
+            {
+                var target=Current??(List.SelectedItem as Shot);
+                if(target!=null){DeleteShots(new[]{target});e.Handled=true;return;}
+            }
             if(Keyboard.Modifiers==ModifierKeys.Control)
             {
                 switch(e.Key)

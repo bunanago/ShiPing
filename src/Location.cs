@@ -78,6 +78,7 @@ namespace ShiPing
 
     internal static class StorageLocation
     {
+        static readonly string[] managedFolders={"截图","录屏","History","Outbox","Trash"};
         static readonly Regex recording=new Regex(@"^拾屏_\d{8}_\d{6}_\d{3}( \(\d+\))?\.mp4$",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
         static bool Same(string a,string b){return string.Equals(a,b,StringComparison.OrdinalIgnoreCase);}
         internal static string Normalize(string input)
@@ -93,7 +94,7 @@ namespace ShiPing
         public static void Validate(HistoryStore store,string destination)
         {
             if(Same(store.Home,destination))return;
-            foreach(var folder in new[]{"截图","录屏","History","Outbox"})
+            foreach(var folder in managedFolders)
             {
                 string before=Path.Combine(store.Home,folder)+"\\",after=Path.Combine(destination,folder)+"\\";
                 if((destination+"\\").StartsWith(before,StringComparison.OrdinalIgnoreCase) ||
@@ -101,13 +102,13 @@ namespace ShiPing
                     throw new IOException("请选择独立的保存位置，避免放在拾屏的内容子目录中。");
             }
             Directory.CreateDirectory(destination);
-            foreach(var part in new[]{"截图","录屏","History","Outbox"})
+            foreach(var part in managedFolders)
             {
                 string path=Path.Combine(destination,part);
                 Directory.CreateDirectory(path);
                 if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
                     throw new IOException("所选目录中的 "+part+" 是文件夹链接，请选择一个独立文件夹。");
-                if(part=="History")Directory.GetDirectories(path);
+                if(part=="History" || part=="Trash")Directory.GetDirectories(path);
                 string check=Path.Combine(path,".check-"+Guid.NewGuid().ToString("N"));
                 using(File.Open(check,FileMode.CreateNew,FileAccess.Write,FileShare.None)){}
                 File.Delete(check);
@@ -122,6 +123,12 @@ namespace ShiPing
                 if((File.GetAttributes(shot.Folder)&FileAttributes.ReparsePoint)!=0)continue;
                 if(!shot.Broken && PictureOutput.Owned(shot,shot.Picture))yield return shot.Picture;
                 foreach(string file in new[]{shot.Original,shot.Preview,Path.Combine(shot.Folder,"output.txt"),shot.Journal})
+                    if(File.Exists(file) && (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0)yield return file;
+            }
+            foreach(var trashed in before.TrashEntries())
+            {
+                if((File.GetAttributes(trashed.Folder)&FileAttributes.ReparsePoint)!=0)continue;
+                foreach(string file in new[]{trashed.Original,trashed.Preview,Path.Combine(trashed.Folder,"output.txt"),trashed.Journal,trashed.TrashedPicture,trashed.MetaFile})
                     if(File.Exists(file) && (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0)yield return file;
             }
             if(Directory.Exists(before.Movies))

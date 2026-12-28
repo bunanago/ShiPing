@@ -249,6 +249,7 @@ namespace ShiPing
                 DrawWindow(status.Win,"recordbar",216,49);
                 var keys=new KeyRecorder(win.Win,Shortcut.Default,i=>true);
                 DrawWindow(keys.Window,"key",474,302);
+                TrashScreens(options);
             }
             win.List.SelectedIndex=1;
             var second=win.Current;
@@ -309,6 +310,32 @@ namespace ShiPing
             }
             win.ReleasePhoto();
         }
+        static void TrashScreens(Preferences options)
+        {
+            string data=Path.Combine(home,"visual-trash");
+            var store=new HistoryStore(data);
+            var box=new Outbox(data,store);
+            Samples.Seed(store);
+            var win=new Shell(store,box,options,m=>{},k=>true,()=>{});
+            var helper=new WindowInteropHelper(win.Win);helper.EnsureHandle();
+            // Delete 1 item to showcase inline undo bar + header TrashHistory badge in dark and light themes
+            win.DeleteShots(new[]{win.Items[1]});
+            DrawWindow(win.Win,"undo",1156,754);
+            win.AdaptTo(1080);win.SwitchTheme();DrawWindow(win.Win,"undo-light",1080,690);win.SwitchTheme();
+            win.AdaptTo(1156);
+            // Delete second (edited) item so TrashDialog showcases multiple entries with thumbnails and edited badge
+            win.DeleteShots(new[]{win.Items[0]});
+            var trashDark=win.CreateTrashDialog();
+            DrawWindow(trashDark.Window,"trash",700,560);
+            win.SwitchTheme();
+            var trashLight=win.CreateTrashDialog();
+            DrawWindow(trashLight.Window,"trash-light",700,560);
+            win.SwitchTheme();
+            // Delete final remaining item (1 -> 0) to verify empty welcome state keeps Undo bar & TrashHistory visible
+            win.DeleteShots(new[]{win.Items[0]});
+            DrawWindow(win.Win,"undo-empty",1156,754);
+            win.ReleasePhoto();
+        }
         static T FindChild<T>(W.DependencyObject root,string name=null) where T:W.FrameworkElement
         {
             if(root==null)return null;
@@ -353,11 +380,64 @@ namespace ShiPing
             button.RaiseEvent(up);
             button.RaiseEvent(new W.RoutedEventArgs(W.Controls.Primitives.ButtonBase.ClickEvent,button));
         }
+        static void ClickButton(W.Controls.Button button)
+        {
+            Check(button!=null && button.IsEnabled,"button ready to click");
+            button.RaiseEvent(new W.RoutedEventArgs(W.Controls.Primitives.ButtonBase.ClickEvent,button));
+        }
+        static List<T> FindChildren<T>(W.DependencyObject root,string name=null) where T:W.FrameworkElement
+        {
+            var found=new List<T>();
+            if(root==null)return found;
+            var match=root as T;
+            if(match!=null && (name==null || match.Name==name))found.Add(match);
+            for(int i=0;i<W.Media.VisualTreeHelper.GetChildrenCount(root);i++)
+                found.AddRange(FindChildren<T>(W.Media.VisualTreeHelper.GetChild(root,i),name));
+            return found;
+        }
+        static void CheckHeaderLayout(Shell win,double width,double height,string mode)
+        {
+            win.AdaptTo(width);LayoutWindow(win.Win,width,height);
+            var title=win.Get<W.Controls.TextBlock>("HistoryTitle");
+            var countText=win.Get<W.Controls.TextBlock>("HistoryCount");
+            var trashBtn=win.Button("TrashHistory");
+            var filterBtn=win.Button("Filter");
+            var manageBtn=win.Button("Manage");
+            var parent=(W.FrameworkElement)win.Win.Content;
+            Check(trashBtn.Visibility==W.Visibility.Visible && trashBtn.IsEnabled &&
+                trashBtn.ActualWidth>=28 && trashBtn.ActualHeight>=28,
+                "TrashHistory header button visible and clickable in "+mode);
+            double titleRight=title.TranslatePoint(new W.Point(title.ActualWidth,0),parent).X;
+            double leftEnd=countText.Visibility==W.Visibility.Visible
+                ?Math.Max(titleRight,countText.TranslatePoint(new W.Point(countText.ActualWidth,0),parent).X)
+                :titleRight;
+            double trashLeft=trashBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            double trashRight=trashBtn.TranslatePoint(new W.Point(trashBtn.ActualWidth,0),parent).X;
+            double filterLeft=filterBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            double filterRight=filterBtn.TranslatePoint(new W.Point(filterBtn.ActualWidth,0),parent).X;
+            double manageLeft=manageBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            Check(leftEnd<=trashLeft+0.5 && trashRight<=filterLeft+0.5 && filterRight<=manageLeft+0.5,
+                "TrashHistory button sits left of Filter without overlapping header text in "+mode);
+            var undoBar=win.Get<W.Controls.Border>("UndoDeleteBar");
+            if(undoBar.Visibility==W.Visibility.Visible)
+            {
+                var undoText=win.Get<W.Controls.TextBlock>("UndoDeleteText");
+                var undoBtn=win.Button("UndoDelete");
+                var dismissBtn=win.Button("DismissUndoDelete");
+                double undoTextRight=undoText.TranslatePoint(new W.Point(undoText.ActualWidth,0),undoBar).X;
+                double undoBtnLeft=undoBtn.TranslatePoint(new W.Point(0,0),undoBar).X;
+                double undoBtnRight=undoBtn.TranslatePoint(new W.Point(undoBtn.ActualWidth,0),undoBar).X;
+                double dismissLeft=dismissBtn.TranslatePoint(new W.Point(0,0),undoBar).X;
+                double dismissRight=dismissBtn.TranslatePoint(new W.Point(dismissBtn.ActualWidth,0),undoBar).X;
+                Check(undoBtn.ActualWidth>=40 && dismissBtn.ActualWidth>=20 &&
+                    undoTextRight<=undoBtnLeft+0.5 && undoBtnRight<=dismissLeft+0.5 && dismissRight<=undoBar.ActualWidth+0.5,
+                    "inline undo bar controls stay clear and unclipped in "+mode);
+            }
+        }
         static void ItemDeleteTests()
         {
             string data=Path.Combine(home,"delete");
             var store=new HistoryStore(data);
-            store.RemoveDirectory=dir=>Directory.Delete(dir,true);
             var options=Preferences.Load(data);
             var box=new Outbox(data,store);
             var start=DateTime.Today.AddHours(10).AddMinutes(0).ToUniversalTime();
@@ -368,29 +448,30 @@ namespace ShiPing
                 mid2=store.Create(bmp,start.AddSeconds(10));
                 mid1=store.Create(bmp,start.AddSeconds(20));
                 newest=store.Create(bmp,start.AddSeconds(30));
-                var s1=store.Load(mid1).Next(Samples.Mark(Tool.Box,20,20,90,70,4,"#FF475D"));
+                var s1=store.Load(mid1).Next(Samples.Mark(Tool.Box,20,20,90,70,4,"#FF0000"));
                 using(var v=Painter.Flatten(bmp,s1))store.Save(mid1,s1,v);
                 var s2=store.Load(newest).Next(Samples.Mark(Tool.Arrow,30,30,140,90,5,"#FFDF48"));
                 using(var v=Painter.Flatten(bmp,s2)){store.Save(newest,s2,v);store.Rename(newest,s2,"单图删除测试",v);}
             }
             File.Delete(broken.Journal);
             var win=new Shell(store,box,options,m=>{},k=>true,()=>{});
-            var prompts=new List<string>();
-            bool allowDelete=false;
-            win.ConfirmDelete=text=>{prompts.Add(text);return allowDelete;};
+            new WindowInteropHelper(win.Win).EnsureHandle();
             Check(win.Items.Count==4 && win.Current.Id==newest.Id,"isolated delete suite loaded four records");
+            Check(win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Collapsed,
+                "undo bar and trash badge stay hidden before any deletion");
             var loadedNewest=win.Items[0];
             var loadedMid1=win.Items[1];
             var loadedMid2=win.Items[2];
             var loadedBroken=win.Items[3];
             Check(loadedBroken.Broken,"corrupt fixture marked broken");
 
-            // Verify per-item delete button geometry and non-overlap in wide and compact layouts
-            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+            // Verify header TrashHistory button and per-item delete geometry across wide/medium/compact widths
+            CheckHeaderLayout(win,1156,754,"wide-260");
             var wideDelete=DeleteButtonOf(win,loadedNewest);
             Check(wideDelete.Visibility==W.Visibility.Visible && wideDelete.ActualWidth>=24 && wideDelete.ActualHeight>=24,
                 "per-item delete button visible with usable hit target in wide layout");
-            win.AdaptTo(844);LayoutWindow(win.Win,844,522);
+            CheckHeaderLayout(win,844,522,"medium-242");
             var compactRow=win.List.ItemContainerGenerator.ContainerFromItem(loadedNewest) as W.Controls.ListBoxItem;
             var compactDelete=DeleteButtonOf(win,loadedNewest);
             var compactGrid=FindChild<W.Controls.Grid>(compactRow);
@@ -399,34 +480,36 @@ namespace ShiPing
             double deleteLeft=compactDelete.TranslatePoint(new W.Point(0,0),compactRow).X;
             Check(compactDelete.Visibility==W.Visibility.Visible && compactDelete.ActualWidth>=24 && compactDelete.ActualHeight>=24 &&
                 metaRight<=deleteLeft+0.5 && compactMeta.ActualWidth>=64,
-                "per-item delete button stays clear of timestamps and edited badge in compact layout");
+                "per-item delete button stays clear of timestamps and edited badge in medium layout");
+            CheckHeaderLayout(win,780,522,"compact-214");
             win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
 
-            // Cancel confirmation leaves item, files, and selection intact
+            // Direct delete non-active unchecked item without confirmation popup or selection change
             int selectionChanges=0;
             win.List.SelectionChanged+=delegate{selectionChanges++;};
-            allowDelete=false;
-            ClickItemDelete(DeleteButtonOf(win,loadedMid2));
-            Check(prompts.Count==1 && prompts[0].Contains("1 张截图"),"single-item delete asks for confirmation");
-            Check(selectionChanges==0 && win.List.SelectedItem==loadedNewest && win.Current==loadedNewest,
-                "cancelling non-active delete never changes active selection");
-            Check(win.Items.Count==4 && Directory.Exists(loadedMid2.Folder) && File.Exists(loadedMid2.Picture),
-                "cancelling delete keeps item and files on disk");
-
-            // Delete non-active unchecked item without toggling checkbox or changing selection
-            allowDelete=true;
             string mid2Folder=loadedMid2.Folder,mid2Picture=loadedMid2.Picture;
             ClickItemDelete(DeleteButtonOf(win,loadedMid2));
             LayoutWindow(win.Win,1156,754);
             Check(selectionChanges==0 && win.List.SelectedItem==loadedNewest && win.Current==loadedNewest,
-                "deleting non-active item preserves active selection and editor");
+                "direct non-active delete preserves active selection and editor with zero confirmation");
             Check(win.Items.Count==3 && !win.Items.Contains(loadedMid2) && win.Chosen.Count==0,
                 "non-active item removed without toggling checkbox");
-            Check(!Directory.Exists(mid2Folder) && !File.Exists(mid2Picture),
-                "non-active delete cleans history folder and managed PNG");
-            Check(win.Get<W.Controls.TextBlock>("HistoryCount").Text=="3","history count updated after non-active delete");
+            Check(!Directory.Exists(mid2Folder) && !File.Exists(mid2Picture) && store.TrashCount()==1,
+                "direct delete moves item folder and managed PNG into persistent Trash");
+            Check(win.Get<W.Controls.TextBlock>("HistoryCount").Text=="3" &&
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("UndoDeleteText").Text=="已删除 1 张" &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="1",
+                "direct delete shows inline undo bar and trash count badge");
 
-            // Delete checked non-active item updates chosen count and Send button
+            // Check inline undo bar layout across all sidebar widths
+            CheckHeaderLayout(win,1156,754,"wide-260-undo");
+            CheckHeaderLayout(win,844,522,"medium-242-undo");
+            CheckHeaderLayout(win,780,522,"compact-214-undo");
+            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+
+            // Second consecutive delete (checked edited non-active item) pushes multi-step undo stack
             loadedNewest.Chosen=true;loadedMid1.Chosen=true;
             Check(win.Chosen.Count==2,"two items checked before deleting one");
             string mid1Folder=loadedMid1.Folder,mid1Picture=loadedMid1.Picture;
@@ -434,10 +517,39 @@ namespace ShiPing
             LayoutWindow(win.Win,1156,754);
             Check(selectionChanges==0 && win.Current==loadedNewest && win.Chosen.Count==1 && win.Chosen[0]==loadedNewest,
                 "deleting checked non-active item updates checked list and keeps selection");
-            Check(!Directory.Exists(mid1Folder) && !File.Exists(mid1Picture),
-                "checked item folder and managed PNG removed");
+            Check(!Directory.Exists(mid1Folder) && !File.Exists(mid1Picture) && store.TrashCount()==2 && win.UndoDepth==2,
+                "second consecutive delete increments trash count and multi-step undo stack");
+
+            // Multi-step Undo: step 1 restores edited mid1 (shot + PNG + annotations) and opens it
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            var restoredMid1=win.Items.SingleOrDefault(s=>s.Id==mid1.Id);
+            Check(restoredMid1!=null && win.Items.Count==3 && win.Current==restoredMid1 && restoredMid1.Edited,
+                "first undo restores last deleted item with edited flag and opens it");
+            Check(File.Exists(restoredMid1.Picture) && store.Load(restoredMid1).Modified && store.TrashCount()==1 && win.UndoDepth==1,
+                "first undo restores managed PNG and edit journal while keeping earlier undo step");
+            using(var rendered=store.Render(restoredMid1,false))
+                Check(Red(rendered,20,20),"restored screenshot retains saved annotations");
+            Check(win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="1",
+                "undo bar remains visible for remaining undo step");
+
+            // Multi-step Undo: step 2 restores mid2 and hides undo bar & trash badge
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            var restoredMid2=win.Items.SingleOrDefault(s=>s.Id==mid2.Id);
+            Check(restoredMid2!=null && win.Items.Count==4 && win.Current==restoredMid2 && File.Exists(restoredMid2.Picture),
+                "second undo restores earlier deleted item and managed PNG");
+            Check(win.Items[0].Id==newest.Id && win.Items[1].Id==mid1.Id && win.Items[2].Id==mid2.Id && win.Items[3].Id==broken.Id,
+                "restored items return in descending capture order");
+            Check(win.UndoDepth==0 && store.TrashCount()==0 &&
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Collapsed,
+                "exhausting undo stack hides undo bar and clears trash badge");
 
             // Delete broken non-active item (checkbox disabled, delete button enabled)
+            win.List.SelectedItem=loadedNewest;
+            LayoutWindow(win.Win,1156,754);
             var brokenRow=win.List.ItemContainerGenerator.ContainerFromItem(loadedBroken) as W.Controls.ListBoxItem;
             var brokenCheck=FindChild<W.Controls.CheckBox>(brokenRow);
             var brokenDelete=DeleteButtonOf(win,loadedBroken);
@@ -446,66 +558,111 @@ namespace ShiPing
             string brokenFolder=loadedBroken.Folder;
             ClickItemDelete(brokenDelete);
             LayoutWindow(win.Win,1156,754);
-            Check(win.Items.Count==1 && win.Current==loadedNewest && !Directory.Exists(brokenFolder),
-                "broken item deleted cleanly");
+            Check(win.Items.Count==3 && win.Current==loadedNewest && !Directory.Exists(brokenFolder),
+                "broken item soft-deleted cleanly");
 
-            // Filtered view: deleting last matching item shows filtered empty state while keeping unfiltered item
-            Shot extra;
-            using(var bmp=Solid(240,160)) extra=store.Create(bmp,start.AddSeconds(40));
-            win.AddCaptured(extra);
-            Check(win.Items.Count==2 && win.Current==extra && win.Chosen.Count==1,"added second item while first stays checked");
+            // Dismiss undo bar hides bar without removing items from Trash
+            ClickButton(win.Button("DismissUndoDelete"));
+            Check(win.UndoDepth==0 && win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Collapsed &&
+                store.TrashCount()==1 && win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Visible,
+                "dismissing undo bar hides bar while keeping trashed item in 历史删除");
+
+            // Clear broken item from Trash via TrashDialog before next tests
+            var cleanTrash=win.CreateTrashDialog();
+            cleanTrash.ConfirmClear=p=>true;
+            cleanTrash.ClearAll();
+            Check(store.TrashCount()==0,"cleaned broken item from trash");
+
+            // Toolbar Delete button & Delete key both soft-delete directly with zero confirmation
+            win.List.SelectedItem=restoredMid2;
+            LayoutWindow(win.Win,1156,754);
+            ClickButton(win.Button("Delete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==2 && !win.Items.Contains(restoredMid2) && store.TrashCount()==1 && win.UndoDepth==1,
+                "bottom toolbar delete button soft-deletes active shot directly");
+            win.List.SelectedItem=restoredMid1;
+            LayoutWindow(win.Win,1156,754);
+            using(var src=new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("KeyTest"){Width=1,Height=1}))
+            {
+                var delKey=new W.Input.KeyEventArgs(W.Input.Keyboard.PrimaryDevice,src,0,W.Input.Key.Delete){
+                    RoutedEvent=W.UIElement.PreviewKeyDownEvent,Source=win.Win};
+                win.Win.RaiseEvent(delKey);
+                LayoutWindow(win.Win,1156,754);
+                Check(delKey.Handled && win.Items.Count==1 && !win.Items.Contains(restoredMid1) && store.TrashCount()==2 && win.UndoDepth==2,
+                    "Delete key soft-deletes active shot directly without confirmation");
+            }
+
+            // Undo both back, then test bulk delete-selected + single-click Undo restoring batch
+            ClickButton(win.Button("UndoDelete"));
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==3 && store.TrashCount()==0,"restored toolbar and Delete-key items");
+            win.ClearChosen();
+            win.Items[1].Chosen=true;win.Items[2].Chosen=true;
+            win.DeleteShots(win.Chosen.ToList());
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.Chosen.Count==0 && store.TrashCount()==2 &&
+                win.Get<W.Controls.TextBlock>("UndoDeleteText").Text=="已删除 2 张",
+                "bulk delete-selected shows batch count in undo bar");
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==3 && store.TrashCount()==0,"single undo click restores entire deleted batch");
+
+            // Filtered view: deleting last matching item shows filtered empty state while keeping undo & TrashHistory accessible
+            loadedNewest.Chosen=true;
             win.Filter(3);
             LayoutWindow(win.Win,1156,754);
             Check(win.List.Items.Count==1 && win.Current==loadedNewest,"checked filter shows only checked item");
-            string newestFolder=loadedNewest.Folder,newestPicture=loadedNewest.Picture;
             ClickItemDelete(DeleteButtonOf(win,loadedNewest));
             LayoutWindow(win.Win,1156,754);
-            Check(win.Items.Count==1 && win.List.Items.Count==0 && win.Current==null && win.Chosen.Count==0,
+            Check(win.Items.Count==2 && win.List.Items.Count==0 && win.Current==null && win.Chosen.Count==0,
                 "deleting last filtered item clears selection and checked state while preserving hidden items");
             Check(win.Get<W.Controls.StackPanel>("NoHistory").Visibility==W.Visibility.Visible &&
                 win.Get<W.Controls.TextBlock>("HistoryEmptyText").Text=="暂无符合条件的截图" &&
                 win.Button("AllAgain").Visibility==W.Visibility.Visible &&
-                win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Collapsed &&
-                win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Visible,
-                "deleting last filtered item shows filtered empty state");
-            Check(!Directory.Exists(newestFolder) && !File.Exists(newestPicture),
-                "filtered active item folder and PNG removed");
-
-            // Failed recycle rolls back and keeps item and files intact
-            win.Filter(0);
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
+                win.Button("TrashHistory").IsEnabled,
+                "deleting last filtered item keeps undo bar and TrashHistory accessible");
+            ClickButton(win.Button("UndoDelete"));
             LayoutWindow(win.Win,1156,754);
-            Check(win.List.Items.Count==1 && win.Current==extra,"resetting filter restores remaining item");
-            store.RemoveDirectory=dir=>{throw new IOException("simulated lock");};
-            ClickItemDelete(DeleteButtonOf(win,extra));
-            Check(win.Items.Count==1 && win.Current==extra && Directory.Exists(extra.Folder) && File.Exists(extra.Picture),
-                "failed recycle preserves item and rolls back managed PNG");
-            Check(win.Get<W.Controls.TextBlock>("NoticeText").Text.Contains("未能"),
-                "failed recycle reports error notice");
-            store.RemoveDirectory=dir=>Directory.Delete(dir,true);
+            Check(win.Items.Count==3 && win.Current!=null && win.Current.Id==newest.Id && win.List.Items.Count==3,
+                "undo from empty filtered view resets filter and reopens restored shot");
 
-            // Delete active item with in-progress text entry advances selection cleanly
-            Shot top;
-            using(var bmp=Solid(240,160)) top=store.Create(bmp,start.AddSeconds(50));
-            win.AddCaptured(top);
-            LayoutWindow(win.Win,1156,754);
+            // Failed MoveToTrash rolls back cleanly without pushing undo or modifying files
+            var victim=win.Items[0];
+            store.MoveDirectory=(src,dst)=>{throw new IOException("simulated lock");};
+            ClickItemDelete(DeleteButtonOf(win,victim));
+            Check(win.Items.Count==3 && win.Current==victim && Directory.Exists(victim.Folder) && File.Exists(victim.Picture),
+                "failed soft-delete preserves item and rolls back managed PNG");
+            Check(win.UndoDepth==0 && store.TrashCount()==0 && win.Get<W.Controls.TextBlock>("NoticeText").Text.Contains("未能"),
+                "failed soft-delete leaves undo stack untouched and reports notice");
+            store.MoveDirectory=null;
+
+            // Delete active item with in-progress text entry commits text, advances selection, and undo restores typed text
             win.ChooseTool(Tool.Text);win.StartTyping(new Point(20,20));
             var activeInput=win.Get<W.Controls.Grid>("Surface").Children.OfType<W.Controls.Canvas>()
                 .SelectMany(c=>c.Children.OfType<W.Controls.TextBox>()).Single();
-            activeInput.Text="待删除草稿";
-            string topFolder=top.Folder,topPicture=top.Picture;
-            ClickItemDelete(DeleteButtonOf(win,top));
+            activeInput.Text="待撤回文字";
+            var secondItem=win.Items[1];
+            ClickItemDelete(DeleteButtonOf(win,victim));
             LayoutWindow(win.Win,1156,754);
-            Check(win.Items.Count==1 && win.List.SelectedItem==extra && win.Current==extra,
+            Check(win.Items.Count==2 && win.List.SelectedItem==secondItem && win.Current==secondItem,
                 "deleting active item with open text input advances selection to remaining item");
-            Check(!Directory.Exists(topFolder) && !File.Exists(topPicture),
-                "deleted active item folder and managed PNG removed");
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Current!=null && win.Current.Id==victim.Id &&
+                store.Load(win.Current).Steps.Any(st=>st.Kind==Tool.Text && st.Text=="待撤回文字"),
+                "undoing active delete restores committed in-progress text edit");
 
-            // Delete final remaining item transitions cleanly to empty state
-            string extraFolder=extra.Folder,extraPicture=extra.Picture;
-            ClickItemDelete(DeleteButtonOf(win,extra));
+            // CRITICAL EDGE CASE: Deleting VERY LAST item (1 -> 0) keeps Undo bar & 历史删除 visible and clickable!
+            win.DeleteShots(new[]{win.Items[0],win.Items[1]});
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1,"one item remaining before final delete");
+            var lastShot=win.Items[0];
+            ClickItemDelete(DeleteButtonOf(win,lastShot));
             LayoutWindow(win.Win,1156,754);
             Check(win.Items.Count==0 && win.List.Items.Count==0 && win.List.SelectedIndex==-1 && win.Current==null && win.Output==null,
-                "deleting last remaining item clears list and editor");
+                "deleting final remaining item clears list and editor");
             Check(win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Collapsed &&
                 win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Visible &&
                 win.Get<W.Controls.StackPanel>("NoHistory").Visibility==W.Visibility.Visible &&
@@ -513,9 +670,87 @@ namespace ShiPing
                 win.Get<W.Controls.TextBlock>("HistoryCount").Text=="0" &&
                 !win.Get<W.Controls.CheckBox>("SelectAll").IsEnabled &&
                 !win.Button("Send").IsEnabled && !win.Button("Uncheck").IsEnabled,
-                "deleting last remaining item restores empty welcome state");
-            Check(!Directory.Exists(extraFolder) && !File.Exists(extraPicture),
-                "last item folder and managed PNG removed");
+                "deleting final remaining item transitions cleanly to empty welcome state");
+            Check(win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
+                win.Button("UndoDelete").IsEnabled &&
+                win.Button("TrashHistory").Visibility==W.Visibility.Visible &&
+                win.Button("TrashHistory").IsEnabled &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="3",
+                "deleting very last item (1->0) keeps Undo bar and 历史删除 visible and clickable");
+            CheckHeaderLayout(win,1156,754,"empty-wide-undo");
+            CheckHeaderLayout(win,780,522,"empty-compact-undo");
+            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+
+            // Undo directly from 0-item empty state brings shot + editor back cleanly
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.Current!=null && win.Current.Id==lastShot.Id &&
+                win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Collapsed,
+                "clicking Undo in 0-item empty state restores shot and reopens editor");
+
+            // Delete that item again so all 3 items are in Trash for 历史删除 dialog tests (2 undo batches: [newest,mid1] and [lastShot])
+            ClickItemDelete(DeleteButtonOf(win,win.Items[0]));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==0 && store.TrashCount()==3 && win.UndoDepth==2,"three items staged in 历史删除");
+
+            // Open 历史删除 dialog and test live Restore, single Permanent Delete (no confirm), undo-stack pruning, and Clear All
+            var trash=win.CreateTrashDialog();
+            LayoutWindow(trash.Window,700,560);
+            Check(trash.Entries.Count==3,"TrashDialog displays all three persisted deleted screenshots");
+            Check(trash.Entries[0].Id==lastShot.Id,"TrashDialog sorts newest-deleted first");
+
+            // Restore an edited item from 历史删除 -> live main window update + undo stack pruned
+            var editedEntry=trash.Entries.Single(e=>e.Id==mid1.Id);
+            Check(editedEntry.Edited && editedEntry.Thumb!=null,"TrashDialog entry exposes edited flag and thumbnail");
+            var trashRoot=(W.DependencyObject)trash.Window.Content;
+            var restoreBtn=FindChildren<W.Controls.Button>(trashRoot,"RestoreTrashItem")
+                .Single(b=>String.Equals(b.Tag as string,editedEntry.Id,StringComparison.OrdinalIgnoreCase));
+            ClickButton(restoreBtn);
+            LayoutWindow(trash.Window,700,560);
+            LayoutWindow(win.Win,1156,754);
+            Check(trash.Entries.Count==2 && win.Items.Count==1 && win.Current!=null && win.Current.Id==mid1.Id &&
+                win.Current.Edited && File.Exists(win.Current.Picture),
+                "restoring from 历史删除 updates main window live with PNG and edits intact");
+            Check(win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="2","TrashBadge decrements live on restore");
+
+            // Permanent delete ("彻底删除") newest-deleted item -> files completely gone from disk + pruned from undo stack!
+            var permEntry=trash.Entries.Single(e=>e.Id==lastShot.Id);
+            string permFolder=permEntry.Folder;
+            Check(Directory.Exists(permFolder),"trashed folder exists before permanent delete");
+            var permBtn=FindChildren<W.Controls.Button>(trashRoot,"PermanentDeleteTrashItem")
+                .Single(b=>String.Equals(b.Tag as string,permEntry.Id,StringComparison.OrdinalIgnoreCase));
+            ClickButton(permBtn);
+            LayoutWindow(trash.Window,700,560);
+            LayoutWindow(win.Win,1156,754);
+            Check(!Directory.Exists(permFolder) && trash.Entries.Count==1 && store.TrashCount()==1,
+                "single-row permanent delete wipes files completely from disk with no confirmation popup");
+            Check(win.UndoDepth==1 && win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="1" &&
+                win.Get<W.Controls.TextBlock>("UndoDeleteText").Text=="已删除 1 张",
+                "permanent delete prunes deleted ID from undo stack and updates remaining batch count");
+
+            // Clear All ("清空历史删除"): cancel keeps item, confirm wipes disk & collapses undo bar and badge
+            var clearPrompts=new List<string>();
+            bool allowClear=false;
+            trash.ConfirmClear=p=>{clearPrompts.Add(p);return allowClear;};
+            var remainingFolder=trash.Entries[0].Folder;
+            var clearBtn=FindChild<W.Controls.Button>(trashRoot,"ClearAllTrash");
+            ClickButton(clearBtn);
+            Check(clearPrompts.Count==1 && trash.Entries.Count==1 && Directory.Exists(remainingFolder),
+                "cancelling Clear All keeps trashed screenshot on disk");
+            allowClear=true;
+            ClickButton(clearBtn);
+            LayoutWindow(trash.Window,700,560);
+            LayoutWindow(win.Win,1156,754);
+            Check(clearPrompts.Count==2 && trash.Entries.Count==0 && store.TrashCount()==0 && !Directory.Exists(remainingFolder),
+                "confirming Clear All permanently deletes all trashed files from disk");
+            Check(!clearBtn.IsEnabled && win.UndoDepth==0 &&
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Collapsed,
+                "Clear All disables Clear button, clears undo stack, and hides undo bar and badge");
+            var emptyLabels=FindChildren<W.Controls.TextBlock>(trashRoot).Select(t=>t.Text).ToList();
+            Check(emptyLabels.Contains("暂无已删除的截图"),"TrashDialog shows clean empty state after clearing");
             win.ReleasePhoto();
         }
         [STAThread] public static int Main(string[] args)
