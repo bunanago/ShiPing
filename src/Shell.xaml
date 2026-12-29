@@ -162,9 +162,17 @@
                     </StackPanel>
                     <Border Grid.Row="2" Padding="15,7,15,16" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,0">
                         <StackPanel>
-                            <Grid Margin="0,0,0,6">
+                            <Grid x:Name="FooterActions" Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
                                 <CheckBox x:Name="SelectAll" HorizontalAlignment="Left" Content="全选" FontSize="13"/>
-                                <Button x:Name="Uncheck" Padding="4,1" HorizontalAlignment="Right" Foreground="{DynamicResource Quiet}" FontSize="12"/>
+                                <Button x:Name="DeletePicked" Grid.Column="1" Style="{DynamicResource BulkDelete}"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,4,0"
+                                        AutomationProperties.Name="删除所选"/>
+                                <Button x:Name="Uncheck" Grid.Column="2" Padding="4,1" HorizontalAlignment="Right" Foreground="{DynamicResource Quiet}" FontSize="12"/>
                             </Grid>
                             <Button x:Name="Send" Height="39" FontWeight="DemiBold" FontSize="14" Foreground="{DynamicResource Green}"
                                     Background="{DynamicResource Pale}" BorderBrush="{DynamicResource FocusLine}"/>
@@ -204,18 +212,18 @@
                             <Grid x:Name="Surface" ClipToBounds="True" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Grid>
                     </ScrollViewer>
-                    <Border Grid.Row="2" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,0" Padding="15,0">
+                    <Border Grid.Row="2" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,0" Padding="12,0">
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock x:Name="ImageSize" Style="{DynamicResource Muted}" FontSize="13"/>
-                                <Border x:Name="SizeRule" Style="{DynamicResource RuleV}" Height="17" Margin="13,0,9,0"/>
+                                <Border x:Name="SizeRule" Style="{DynamicResource RuleV}" Height="17" Margin="11,0,8,0"/>
                                 <Button x:Name="ZoomOut" Style="{DynamicResource Square}"/>
-                                <Button x:Name="Percent" MinWidth="56" Padding="3,0" ToolTip="按实际像素查看"/>
+                                <Button x:Name="Percent" MinWidth="48" Padding="3,0" ToolTip="按实际像素查看"/>
                                 <Button x:Name="ZoomIn" Style="{DynamicResource Square}"/>
                                 <Button x:Name="Fit" Style="{DynamicResource Square}"/>
                             </StackPanel>
-                            <Grid Grid.Column="1" x:Name="NameArea" Margin="10,0,10,0">
+                            <Grid Grid.Column="1" x:Name="NameArea" Margin="6,0,6,0">
                               <DockPanel MaxWidth="388" Width="{Binding ActualWidth, ElementName=NameArea}" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <Button x:Name="NameIcon" Style="{DynamicResource Square}" FontSize="13" Foreground="{DynamicResource Quiet}"/>
                                 <TextBlock x:Name="Suffix" DockPanel.Dock="Right" FontSize="13" Foreground="{DynamicResource Quiet}" Text=".png" VerticalAlignment="Center" Margin="4,0,0,0"/>
@@ -225,8 +233,9 @@
                               </DockPanel>
                             </Grid>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="Delete" Style="{DynamicResource Square}" Margin="0,0,9,0" Foreground="{DynamicResource Quiet}"/>
-                                <Button x:Name="Save" Style="{DynamicResource Outline}" Margin="0,0,9,0"/>
+                                <Button x:Name="Delete" Style="{DynamicResource Square}" Margin="0,0,6,0" Foreground="{DynamicResource Quiet}"/>
+                                <Button x:Name="Pin" Style="{DynamicResource PinAction}" Margin="0,0,6,0"/>
+                                <Button x:Name="Save" Style="{DynamicResource Outline}" Margin="0,0,6,0"/>
                                 <Button x:Name="Copy" Style="{DynamicResource Primary}"/>
                             </StackPanel>
                         </Grid>

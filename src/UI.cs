@@ -131,6 +131,7 @@ namespace ShiPing
             {"History","M3,12 A9,9 0 1 1 6,19 M2,6 L3,12 L8,10 M12,7 V12 L16,14"},
             {"Stack","M3,4 H21 V10 H3 Z M3,14 H21 V20 H3 Z"},
             {"Keyboard","M2,5 H22 V19 H2 Z M6,9 H7 M11,9 H12 M16,9 H17 M6,12 H7 M11,12 H12 M16,12 H17 M8,15 H16"},
+            {"Pin","M13.5,3.5 L20.5,10.5 M15,5 L11.5,8.5 Q9,8.5 7.5,10 L14,16.5 Q15.5,15 15.5,12.5 L19,9 M10.75,13.25 L4,20"},
             {"Power","M12,2 V11 M7,5 A9,9 0 1 0 17,5"}
         };
         public static FrameworkElement Symbol(string name,double size)
@@ -213,6 +214,7 @@ namespace ShiPing
     internal sealed class Menu
     {
         readonly ContextMenu popup=new ContextMenu{MinWidth=166,Placement=PlacementMode.Bottom,VerticalOffset=4};
+        internal ContextMenu Popup { get { return popup; } }
         public Menu Item(string name,string symbol,Action handler,bool enabled=true)
         {
             var item=new MenuItem{Header=name,IsEnabled=enabled};

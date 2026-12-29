@@ -132,6 +132,7 @@ namespace ShiPing
                     }
                 }
             }
+            ExtendedSwipeTests();
         }
         static void SwipeOcrTests(string language)
         {
@@ -163,6 +164,7 @@ namespace ShiPing
                         "reverse swipe keeps Latin words and numbers on their own row");
                 }
             }
+            ExtendedOcrTests(language);
         }
         static TextBox FindResult(System.Windows.DependencyObject root)
         {

@@ -12,6 +12,7 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using D=System.Drawing;
 
@@ -22,6 +23,20 @@ namespace ShiPing
         internal readonly Window Win;
         internal readonly ObservableCollection<Shot> Items=new ObservableCollection<Shot>();
         internal readonly List<Shot> Chosen=new List<Shot>();
+        internal readonly PinManager Pins;
+        const string PinButtonTooltip="置顶到桌面（也可直接拖出截图到桌面）";
+        const double PinDragThreshold=8.0;
+        enum PinDragOrigin { None, HistoryList, PinButton, EditorCanvas }
+        PinDragGhost pinDragGhost;
+        PinDragOrigin pinDragOrigin;
+        bool pinDragPending;
+        bool pinDragActive;
+        bool suppressPinClick;
+        Point pinDragStart;
+        Shot pinDragLead;
+        List<Shot> pinDragTargets;
+        internal bool IsPinDragActive { get { return pinDragActive; } }
+        internal string PinDragGhostBadge { get { return pinDragGhost==null?null:pinDragGhost.BadgeText; } }
         readonly HistoryStore store;
         readonly Outbox outbox;
         readonly Preferences settings;
@@ -62,10 +77,11 @@ namespace ShiPing
             finally{Busy=false;}
         }
         public Shell(HistoryStore history,Outbox outgoing,Preferences prefs,Action<CaptureMode> take,
-            Func<Shortcut,bool> changeHotkey,Action quit,Func<Shortcut,bool> changeRecord=null,Action toggle=null)
+            Func<Shortcut,bool> changeHotkey,Action quit,Func<Shortcut,bool> changeRecord=null,Action toggle=null,PinManager pins=null)
         {
             settings=prefs;store=history;outbox=outgoing;capture=take;setShortcut=changeHotkey;exit=quit;
             setRecord=changeRecord??(k=>false);toggleRecord=toggle??(()=>{});
+            Pins=pins??PinManager.Shared;
             Win=UI.Read<Window>("Shell.xaml");
             var work=SystemParameters.WorkArea;
             Win.MinWidth=Math.Min(Win.MinWidth,Math.Max(580,work.Width-10));
@@ -123,6 +139,7 @@ namespace ShiPing
             Link("Import","Folder","打开图片","从本机导入一张或多张图片",Import);
             Link("Start","Capture","开始截图",null,()=>Request(CaptureMode.Region));
             Button("AllAgain").Click+=delegate{Filter(0);};
+            Button("DeletePicked").Click+=delegate{Safe(()=>DeleteShots(Chosen.ToList()));};
             Button("Uncheck").Click+=delegate{ClearChosen();};
             Win.StateChanged+=delegate{
                 bool max=Win.WindowState==WindowState.Maximized;
@@ -144,8 +161,280 @@ namespace ShiPing
                 if(files!=null) Safe(()=>AddFiles(files));
             };
             SetupEditor();
+            SetupPinning();
             UpdateThemeIcon();UpdateShortcut();Adapt();
             LoadList();
+        }
+        void SetupPinning()
+        {
+            var pinBtn=Button("Pin");
+            UI.SetIcon(pinBtn,"Pin","置顶",PinButtonTooltip,16);
+            pinBtn.Click+=delegate{
+                if(suppressPinClick){suppressPinClick=false;return;}
+                Safe(()=>PinCurrent(null));
+            };
+            pinBtn.PreviewMouseLeftButtonDown+=PinButtonPreviewMouseDown;
+            List.PreviewMouseLeftButtonDown+=ListPreviewMouseDown;
+            Pad.PreviewMouseLeftButtonDown+=CanvasPreviewMouseDown;
+            Win.PreviewMouseMove+=WindowPreviewMouseMove;
+            Win.PreviewMouseLeftButtonUp+=WindowPreviewMouseUp;
+            Win.PreviewMouseRightButtonDown+=delegate(object sender,MouseButtonEventArgs e){
+                if(pinDragActive){CancelPinDrag();e.Handled=true;}
+            };
+            Win.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
+                if(e.Key==Key.Escape && pinDragActive){CancelPinDrag();e.Handled=true;}
+            };
+            Win.LostMouseCapture+=delegate(object sender,MouseEventArgs e){
+                if(pinDragActive && ReferenceEquals(e.OriginalSource,Win)) CancelPinDrag();
+            };
+            Win.Closed+=delegate{
+                CancelPinDrag();
+                Pins.Changed-=PinsChanged;
+            };
+            Pins.Changed+=PinsChanged;
+            UpdatePinButtonState();
+        }
+        void PinsChanged(object sender,EventArgs e)
+        {
+            if(Quitting || Win.Dispatcher.HasShutdownStarted)return;
+            UpdatePinButtonState();
+        }
+        void UpdatePinButtonState()
+        {
+            if(!initialized)return;
+            var pin=Button("Pin");
+            int n=Pins.Count;
+            pin.ToolTip=n>0?PinButtonTooltip+"（当前 "+n+" 个置顶窗口）":PinButtonTooltip;
+        }
+        static DependencyObject ParentOf(DependencyObject node)
+        {
+            if(node==null)return null;
+            if(node is Visual || node is System.Windows.Media.Media3D.Visual3D)
+            {
+                var parent=VisualTreeHelper.GetParent(node);
+                if(parent!=null)return parent;
+            }
+            return LogicalTreeHelper.GetParent(node);
+        }
+        static bool IsExcludedDragSource(DependencyObject origin,DependencyObject stopAt)
+        {
+            for(var cur=origin;cur!=null && cur!=stopAt;cur=ParentOf(cur))
+            {
+                if(cur is CheckBox || cur is ButtonBase || cur is ScrollBar || cur is Thumb) return true;
+            }
+            return false;
+        }
+        void ListPreviewMouseDown(object sender,MouseButtonEventArgs e)
+        {
+            if(Busy || e.ClickCount>1)return;
+            var origin=e.OriginalSource as DependencyObject;
+            var container=origin==null?null:ItemsControl.ContainerFromElement(List,origin) as ListBoxItem;
+            if(container==null || IsExcludedDragSource(origin,container))return;
+            var item=container.DataContext as Shot;
+            if(item==null || item.Broken)return;
+            BeginHistoryCardPress(item,e.GetPosition(Win));
+        }
+        void PinButtonPreviewMouseDown(object sender,MouseButtonEventArgs e)
+        {
+            if(Busy || Current==null || Current.Broken || e.ClickCount>1)return;
+            suppressPinClick=false;
+            BeginPinButtonPress(e.GetPosition(Win));
+        }
+        void CanvasPreviewMouseDown(object sender,MouseButtonEventArgs e)
+        {
+            if(Busy || Pad.Mode!=Tool.Pan || Current==null || Current.Broken || Output==null || e.ClickCount>1)return;
+            BeginCanvasPanPress(e.GetPosition(Win));
+        }
+        void WindowPreviewMouseMove(object sender,MouseEventArgs e)
+        {
+            if(!pinDragPending && !pinDragActive)return;
+            if(e.LeftButton!=MouseButtonState.Pressed){CancelPinDrag();return;}
+            if(UpdatePinDrag(e.GetPosition(Win),PinManager.CursorPositionDip(),null))
+                e.Handled=true;
+        }
+        void WindowPreviewMouseUp(object sender,MouseButtonEventArgs e)
+        {
+            if(!pinDragPending && !pinDragActive)return;
+            bool wasActive=pinDragActive;
+            Safe(()=>CompletePinDrag(PinManager.CursorPositionDip(),null));
+            if(wasActive) e.Handled=true;
+        }
+        internal void BeginHistoryCardPress(Shot item,Point startInWin)
+        {
+            CancelPinDrag();
+            if(Busy || item==null || item.Broken)return;
+            var targets=new List<Shot>();
+            if(item.Chosen && Chosen.Count>=2)
+            {
+                foreach(var s in Chosen)
+                    if(s!=null && !s.Broken && !targets.Contains(s)) targets.Add(s);
+            }
+            if(targets.Count==0) targets.Add(item);
+            pinDragOrigin=PinDragOrigin.HistoryList;
+            pinDragPending=true;
+            pinDragStart=startInWin;
+            pinDragLead=item;
+            pinDragTargets=targets;
+        }
+        internal void BeginPinButtonPress(Point startInWin)
+        {
+            CancelPinDrag();
+            if(Busy || Current==null || Current.Broken)return;
+            pinDragOrigin=PinDragOrigin.PinButton;
+            pinDragPending=true;
+            pinDragStart=startInWin;
+            pinDragLead=Current;
+            pinDragTargets=new List<Shot>{Current};
+        }
+        internal void BeginCanvasPanPress(Point startInWin)
+        {
+            CancelPinDrag();
+            if(Busy || Pad.Mode!=Tool.Pan || Current==null || Current.Broken || Output==null)return;
+            pinDragOrigin=PinDragOrigin.EditorCanvas;
+            pinDragPending=true;
+            pinDragStart=startInWin;
+            pinDragLead=Current;
+            pinDragTargets=new List<Shot>{Current};
+        }
+        internal bool UpdatePinDrag(Point posInWin,Point screenDip,bool? outsideOverride=null)
+        {
+            if(!pinDragPending && !pinDragActive)return false;
+            bool outside=outsideOverride.HasValue?outsideOverride.Value:PinManager.IsPointOutsideWindow(Win,screenDip);
+            if(!pinDragActive)
+            {
+                if(pinDragOrigin==PinDragOrigin.EditorCanvas)
+                {
+                    if(Pad.Mode!=Tool.Pan || Current==null || Current.Broken || Output==null)
+                    {
+                        CancelPinDrag();
+                        return false;
+                    }
+                    if(!outside)return false;
+                    StartActivePinDrag(screenDip,true);
+                    Pad.Cancel();
+                    return true;
+                }
+                double dx=posInWin.X-pinDragStart.X,dy=posInWin.Y-pinDragStart.Y;
+                if((dx*dx+dy*dy)<PinDragThreshold*PinDragThreshold)return false;
+                if(pinDragOrigin==PinDragOrigin.PinButton) suppressPinClick=true;
+                StartActivePinDrag(screenDip,outside);
+                return true;
+            }
+            if(pinDragGhost!=null) pinDragGhost.UpdatePosition(screenDip,outside);
+            return true;
+        }
+        void StartActivePinDrag(Point screenDip,bool outside)
+        {
+            if(pinDragTargets==null || pinDragTargets.Count==0)
+            {
+                CancelPinDrag();
+                return;
+            }
+            pinDragPending=false;
+            pinDragActive=true;
+            if(Win.IsVisible && Mouse.LeftButton==MouseButtonState.Pressed && Mouse.Captured!=Win)
+                Win.CaptureMouse();
+            var thumb=ResolveDragPreview(pinDragLead);
+            if(pinDragGhost==null) pinDragGhost=new PinDragGhost();
+            pinDragGhost.Begin(thumb,pinDragTargets.Count,screenDip,outside);
+        }
+        BitmapSource ResolveDragPreview(Shot lead)
+        {
+            if(lead==null)return null;
+            if(lead==Current && entry!=null) EndTyping(true);
+            if(lead==Current && Output!=null) return Pixels.Source(Output);
+            if(lead.Thumb!=null) return lead.Thumb;
+            return RenderPinnedBitmap(lead);
+        }
+        internal IList<PinWindow> CompletePinDrag(Point screenDip,bool? outsideOverride=null)
+        {
+            var created=new List<PinWindow>();
+            if(!pinDragPending && !pinDragActive)return created;
+            bool wasActive=pinDragActive;
+            var targets=pinDragTargets;
+            CancelPinDrag();
+            if(!wasActive || targets==null || targets.Count==0)return created;
+            bool outside=outsideOverride.HasValue?outsideOverride.Value:PinManager.IsPointOutsideWindow(Win,screenDip);
+            if(!outside)return created;
+            var pinned=PinShots(targets,screenDip);
+            if(pinned!=null) created.AddRange(pinned);
+            return created;
+        }
+        internal void CancelPinDrag()
+        {
+            pinDragPending=false;
+            pinDragActive=false;
+            suppressPinClick=false;
+            pinDragOrigin=PinDragOrigin.None;
+            pinDragLead=null;
+            pinDragTargets=null;
+            if(pinDragGhost!=null && pinDragGhost.IsActive) pinDragGhost.End();
+            if(Win.IsMouseCaptured) Win.ReleaseMouseCapture();
+        }
+        internal BitmapSource RenderPinnedBitmap(Shot shot)
+        {
+            if(shot==null || shot.Broken)return null;
+            if(shot==Current && Output!=null)
+            {
+                EndTyping(true);
+                return Output==null?null:Pixels.Source(Output);
+            }
+            using(var rendered=store.Render(shot,false))
+                return Pixels.Source(rendered);
+        }
+        internal IList<PinWindow> PinShots(IList<Shot> targets,Point? screenCenterDip=null)
+        {
+            var created=new List<PinWindow>();
+            if(targets==null || targets.Count==0)return created;
+            var list=targets.Where(s=>s!=null && !s.Broken).Distinct().ToList();
+            if(list.Count==0)return created;
+            EndTyping(true);
+            var requests=new List<PinRequest>();
+            int failed=0;
+            foreach(var shot in list)
+            {
+                try
+                {
+                    var bmp=RenderPinnedBitmap(shot);
+                    if(bmp!=null) requests.Add(new PinRequest(bmp,shot.FileLabel,shot.Id));
+                    else failed++;
+                }
+                catch(Exception){failed++;}
+            }
+            if(requests.Count==1)
+            {
+                var single=requests[0];
+                var pinned=Pins.Pin(single.Image,single.Title,single.ShotId,screenCenterDip);
+                if(pinned!=null) created.Add(pinned);
+            }
+            else if(requests.Count>1)
+            {
+                var batch=Pins.PinBatch(requests,screenCenterDip);
+                if(batch!=null) created.AddRange(batch);
+            }
+            if(created.Count>0)
+            {
+                if(failed>0) Notify("已置顶 "+created.Count+" 张，"+failed+" 张未能读取");
+                else Notify(created.Count==1?"已置顶到桌面，可自由拖动和缩放":"已置顶 "+created.Count+" 张图片到桌面");
+            }
+            else if(failed>0)
+            {
+                Notify("未能置顶图片，请确认记录完整");
+            }
+            return created;
+        }
+        internal PinWindow PinCurrent(Point? screenCenterDip=null)
+        {
+            if(Current==null || Current.Broken)return null;
+            var list=PinShots(new[]{Current},screenCenterDip);
+            return list.Count>0?list[0]:null;
+        }
+        internal void CloseAllPins()
+        {
+            int count=Pins.Count;
+            if(count==0)return;
+            Pins.CloseAll();
+            Notify("已关闭 "+count+" 个置顶窗口");
         }
         void Adapt()
         {
@@ -155,6 +444,13 @@ namespace ShiPing
         {
             double side=w<810?214:w<1000?242:260;
             Get<ColumnDefinition>("SideColumn").Width=new GridLength(side);
+            bool narrowSide=w<810;
+            var deletePicked=Button("DeletePicked");
+            var delCaption=UI.Caption("Trash",narrowSide?"删除":"删除所选",13);
+            ((TextBlock)delCaption.Children[1]).Margin=new Thickness(3,0,0,0);
+            deletePicked.Content=delCaption;
+            deletePicked.Padding=narrowSide?new Thickness(5,0,6,0):(w<1000?new Thickness(6,0,7,0):new Thickness(7,0,8,0));
+            deletePicked.Margin=narrowSide?new Thickness(4,0,2,0):(w<1000?new Thickness(6,0,3,0):new Thickness(8,0,4,0));
             double buttonWidth=Math.Max(30,Math.Min(56,Math.Floor((w-side-78)/13)-2));
             foreach(var pair in toolButtons)
             {
@@ -167,10 +463,36 @@ namespace ShiPing
             Button("ZoomOut").Visibility=Button("ZoomIn").Visibility=w<760?Visibility.Collapsed:Visibility.Visible;
             Button("Fit").Visibility=w<700?Visibility.Collapsed:Visibility.Visible;
             Button("NameIcon").Visibility=w<665?Visibility.Collapsed:Visibility.Visible;
-            Button("NameIcon").Width=w<1040?32:81;
-            UI.SetIcon(Button("NameIcon"),"Pen",w<1040?null:"重命名","重命名当前截图，清空可恢复自动命名",16);
+            Button("NameIcon").Width=w<1120?32:81;
+            UI.SetIcon(Button("NameIcon"),"Pen",w<1120?null:"重命名","重命名当前截图，清空可恢复自动命名",16);
             Button("MovieKey").Visibility=w<755?Visibility.Collapsed:Visibility.Visible;
             Button("Shortcut").Visibility=w<655?Visibility.Collapsed:Visibility.Visible;
+            var pin=Button("Pin");
+            if(w<810)
+            {
+                pin.Width=43;
+                pin.Padding=new Thickness(2,7,2,7);
+                UI.SetIcon(pin,"Pin",null,PinButtonTooltip,17);
+                AutomationProperties.SetName(pin,"置顶");
+            }
+            else
+            {
+                pin.Width=w<943?72:78;
+                pin.Padding=new Thickness(w<943?8:10,7,w<943?8:10,7);
+                UI.SetIcon(pin,"Pin","置顶",PinButtonTooltip,16);
+            }
+            UpdatePinButtonState();
+            var copy=Button("Copy");
+            if(w<943)
+            {
+                copy.Padding=new Thickness(12,7,12,7);
+                UI.SetIcon(copy,"Copy","复制","复制当前图片  Ctrl + C",17);
+            }
+            else
+            {
+                copy.Padding=new Thickness(16,7,16,7);
+                UI.SetIcon(copy,"Copy","复制当前","复制当前图片  Ctrl + C",17);
+            }
             Button("Save").Width=w<943?43:91;
             if(w<943)
             {
@@ -213,7 +535,8 @@ namespace ShiPing
         internal void SwitchTheme()
         {
             settings.Night=!settings.Night;UI.ChangeTheme(settings.Night);
-            UI.Round(Win);UpdateThemeIcon();RefreshOptions();settings.Save();
+            UI.Round(Win);UpdateThemeIcon();RefreshOptions();Pins.ApplyTheme();
+            ClipBatch.Shared.ApplyTheme();InlineEditorWindow.ApplyThemeAll();settings.Save();
         }
         internal void Settings(){OpenSettings();}
         void OpenSettings()
@@ -252,9 +575,10 @@ namespace ShiPing
         {
             if(!Win.IsVisible) Win.Show();
             if(Win.WindowState==WindowState.Minimized)Win.WindowState=WindowState.Normal;
-            if(Current==null && List.SelectedItem is Shot)OpenPhoto((Shot)List.SelectedItem);
+            if(List.SelectedItem is Shot && Current!=List.SelectedItem)OpenPhoto((Shot)List.SelectedItem);
             if(!Win.Activate() && Win.IsVisible){Win.Topmost=true;Win.Topmost=false;Win.Activate();}
             Win.Focus();
+            if(!Pins.HiddenForCapture && !Pins.TopmostPaused) Pins.RestoreTopmostAll();
         }
         public void SaveWindow()
         {
@@ -267,6 +591,7 @@ namespace ShiPing
         public void HideToTray()
         {
             if(Busy)return;
+            CancelPinDrag();
             EndTyping(true);Safe(SaveWindow);Win.Hide();ReleasePhoto();
         }
         void Request(CaptureMode mode)
@@ -292,16 +617,36 @@ namespace ShiPing
             }
             menu.Show(Button("Filter"));
         }
-        void ManageMenu()
+        internal Menu BuildManageMenu()
         {
             int trashed=SafeTrashCount();
             string trashLabel=trashed>0?"历史删除 ("+trashed+")":"历史删除";
-            new Menu().Item("打开图片…","Folder",Import)
-                .Item("勾选今天的截图","Clock",()=>AddToday(),Items.Count!=0)
-                .Item(trashLabel,"TrashHistory",OpenTrash)
+            var menu=new Menu().Item("打开图片…","Folder",Import)
+                .Item("勾选今天的截图","Clock",()=>AddToday(),Items.Count!=0);
+            if(Chosen.Count>0)
+                menu.Item("置顶所选 ("+Chosen.Count+")","Pin",()=>Safe(()=>PinShots(Chosen.ToList())));
+            if(Pins.Count>0)
+                menu.Item("关闭所有置顶 ("+Pins.Count+")","Close",CloseAllPins);
+            return menu.Item(trashLabel,"TrashHistory",OpenTrash)
                 .Item("管理存储","Settings",OpenSettings)
-                .Line().Item("删除已勾选的截图","Trash",()=>DeleteShots(Chosen.ToList()),Chosen.Count>0)
-                .Show(Button("Manage"));
+                .Line().Item("删除已勾选的截图","Trash",()=>DeleteShots(Chosen.ToList()),Chosen.Count>0);
+        }
+        void ManageMenu()
+        {
+            BuildManageMenu().Show(Button("Manage"));
+        }
+        internal Menu BuildListMenu(Shot item)
+        {
+            var menu=new Menu().Item("置顶到桌面","Pin",()=>Safe(()=>PinShots(new[]{item})),!item.Broken);
+            if(item.Chosen && Chosen.Count>=2)
+                menu.Item("置顶所选 ("+Chosen.Count+")","Pin",()=>Safe(()=>PinShots(Chosen.ToList())));
+            return menu.Line()
+                .Item(item.Chosen?"取消勾选":"加入发送列表","Check",()=>item.Chosen=!item.Chosen,!item.Broken)
+                .Item("重命名","Pen",FocusName,!item.Broken)
+                .Item("复制当前图片","Copy",CopyCurrent,!item.Broken)
+                .Item("提取文字","Ocr",()=>ChooseTool(Tool.Ocr),!item.Broken)
+                .Item("另存为…","Save",SaveCurrent,!item.Broken)
+                .Line().Item("删除","Trash",()=>DeleteShots(new[]{item}));
         }
         void ListMenu(object sender,MouseButtonEventArgs e)
         {
@@ -312,12 +657,7 @@ namespace ShiPing
             if(item==null)return;
             e.Handled=true;
             List.SelectedItem=item;
-            new Menu().Item(item.Chosen?"取消勾选":"加入发送列表","Check",()=>item.Chosen=!item.Chosen,!item.Broken)
-                .Item("重命名","Pen",FocusName,!item.Broken)
-                .Item("复制当前图片","Copy",CopyCurrent,!item.Broken)
-                .Item("提取文字","Ocr",()=>ChooseTool(Tool.Ocr),!item.Broken)
-                .Item("另存为…","Save",SaveCurrent,!item.Broken)
-                .Line().Item("删除","Trash",()=>DeleteShots(new[]{item})).Show(container);
+            BuildListMenu(item).Show(container);
         }
         void Import()
         {
@@ -354,6 +694,63 @@ namespace ShiPing
         internal void AddCaptured(Shot item)
         {
             Insert(new List<Shot>{item});
+        }
+        internal void SyncCapturedSilent(IList<Shot> entries)
+        {
+            if(entries==null || entries.Count==0)return;
+            bool wasVisible=Win.IsVisible;
+            var previous=List.SelectedItem as Shot;
+            if(!wasVisible && Current!=null) ReleasePhoto();
+            changing=true;
+            try
+            {
+                foreach(var row in entries)
+                {
+                    if(row==null)continue;
+                    if(Items.Any(x=>String.Equals(x.Id,row.Id,StringComparison.OrdinalIgnoreCase)))continue;
+                    row.PropertyChanged+=ShotChanged;
+                    Items.Insert(0,row);
+                }
+                view.Refresh();
+                if(wasVisible && previous!=null && List.Items.Contains(previous))
+                    List.SelectedItem=previous;
+                else if(List.Items.Count>0)
+                    List.SelectedIndex=0;
+            }
+            finally{changing=false;}
+            if(wasVisible && Current==null && List.SelectedItem is Shot)
+                OpenPhoto((Shot)List.SelectedItem);
+            UpdateStatus();
+        }
+        internal void SyncEditedSilent(Shot edited)
+        {
+            if(edited==null)return;
+            var existing=Items.FirstOrDefault(x=>String.Equals(x.Id,edited.Id,StringComparison.OrdinalIgnoreCase));
+            if(existing==null)
+            {
+                SyncCapturedSilent(new[]{edited});
+                return;
+            }
+            view.Refresh();
+            if(Win.IsVisible && Current==existing)
+            {
+                ReleasePhoto();
+                OpenPhoto(existing);
+            }
+            UpdateStatus();
+        }
+        internal bool OpenOcrFromCapture(D.Bitmap image)
+        {
+            if(image==null || Busy || Quitting)return false;
+            bool retry=false;
+            Modal(()=>{
+                var reader=new Recognition(Win,settings,image,true);
+                reader.Open();
+                if(Quitting || Win.Dispatcher.HasShutdownStarted)return;
+                if(reader.Copied) Notify("文字已复制");
+                else if(reader.Retry) retry=true;
+            });
+            return retry;
         }
         void Insert(IList<Shot> entries)
         {
@@ -444,6 +841,10 @@ namespace ShiPing
             var select=Get<CheckBox>("SelectAll");
             select.IsEnabled=List.Items.Count>0;
             select.IsChecked=List.Items.Count>0 && view.Cast<Shot>().All(s=>s.Chosen || s.Broken);
+            var deletePicked=Button("DeletePicked");
+            deletePicked.IsEnabled=n>0;
+            deletePicked.ToolTip=n>0?"一键删除已勾选的 "+n+" 张截图（可撤回）":"请先勾选要删除的截图";
+            AutomationProperties.SetName(deletePicked,n>0?"删除所选 ("+n+")":"删除所选");
             Button("Uncheck").IsEnabled=n!=0;
             Button("Uncheck").Content=n==0?"已选 0 张":"取消勾选";
             Button("Send").IsEnabled=n>0;

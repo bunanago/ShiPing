@@ -249,6 +249,8 @@ namespace ShiPing
                 DrawWindow(status.Win,"recordbar",216,49);
                 var keys=new KeyRecorder(win.Win,Shortcut.Default,i=>true);
                 DrawWindow(keys.Window,"key",474,302);
+                PinScreens(win);
+                InlineEditorScreens(options);
                 TrashScreens(options);
             }
             win.List.SelectedIndex=1;
@@ -669,6 +671,7 @@ namespace ShiPing
                 win.Get<W.Controls.TextBlock>("HistoryEmptyText").Text=="暂无截图" &&
                 win.Get<W.Controls.TextBlock>("HistoryCount").Text=="0" &&
                 !win.Get<W.Controls.CheckBox>("SelectAll").IsEnabled &&
+                !win.Button("DeletePicked").IsEnabled &&
                 !win.Button("Send").IsEnabled && !win.Button("Uncheck").IsEnabled,
                 "deleting final remaining item transitions cleanly to empty welcome state");
             Check(win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
@@ -753,6 +756,1110 @@ namespace ShiPing
             Check(emptyLabels.Contains("暂无已删除的截图"),"TrashDialog shows clean empty state after clearing");
             win.ReleasePhoto();
         }
+        static void ClickCheckBox(W.Controls.CheckBox box,bool value)
+        {
+            Check(box!=null && box.IsEnabled,"checkbox ready to click");
+            box.IsChecked=value;
+            box.RaiseEvent(new W.RoutedEventArgs(W.Controls.Primitives.ButtonBase.ClickEvent,box));
+        }
+        static void CheckFooterLayout(Shell win,double width,double height,string mode)
+        {
+            win.AdaptTo(width);LayoutWindow(win.Win,width,height);
+            var footer=win.Get<W.Controls.Grid>("FooterActions");
+            var selectAll=win.Get<W.Controls.CheckBox>("SelectAll");
+            var deleteBtn=win.Button("DeletePicked");
+            var uncheckBtn=win.Button("Uncheck");
+            Check(deleteBtn.Visibility==W.Visibility.Visible &&
+                deleteBtn.ActualWidth>=44 && deleteBtn.ActualHeight>=24,
+                "DeletePicked footer button visible with usable hit target in "+mode);
+            var delIcon=FindChild<W.Shapes.Path>(deleteBtn);
+            var delLabel=FindChild<W.Controls.TextBlock>(deleteBtn);
+            string expectedLabel=width<810?"删除":"删除所选";
+            Check(delIcon!=null && delLabel!=null && delLabel.Text==expectedLabel,
+                "DeletePicked shows Trash icon and '"+expectedLabel+"' label in "+mode);
+            double selectLeft=selectAll.TranslatePoint(new W.Point(0,0),footer).X;
+            double selectRight=selectAll.TranslatePoint(new W.Point(selectAll.ActualWidth,0),footer).X;
+            double delLeft=deleteBtn.TranslatePoint(new W.Point(0,0),footer).X;
+            double delRight=deleteBtn.TranslatePoint(new W.Point(deleteBtn.ActualWidth,0),footer).X;
+            double uncheckLeft=uncheckBtn.TranslatePoint(new W.Point(0,0),footer).X;
+            double uncheckRight=uncheckBtn.TranslatePoint(new W.Point(uncheckBtn.ActualWidth,0),footer).X;
+            double labelNaturalRight=delLabel.TranslatePoint(new W.Point(delLabel.DesiredSize.Width,0),deleteBtn).X;
+            Check(selectLeft>=-0.5 && selectRight<=delLeft-2.0 &&
+                delRight<=uncheckLeft-2.0 && uncheckRight<=footer.ActualWidth+0.5 &&
+                labelNaturalRight<=deleteBtn.ActualWidth+0.5,
+                "DeletePicked sits cleanly between SelectAll and Uncheck with zero clipping in "+mode);
+        }
+        static void BulkDeletePickedTests()
+        {
+            string data=Path.Combine(home,"bulk-delete");
+            var store=new HistoryStore(data);
+            var options=Preferences.Load(data);
+            var box=new Outbox(data,store);
+            var start=DateTime.Today.AddHours(11).AddMinutes(0).ToUniversalTime();
+            Shot first,second,third;
+            using(var bmp=Solid(320,200))
+            {
+                first=store.Create(bmp,start);
+                second=store.Create(bmp,start.AddSeconds(10));
+                third=store.Create(bmp,start.AddSeconds(20));
+                var s2=store.Load(second).Next(Samples.Mark(Tool.Box,20,20,90,70,4,"#FF0000"));
+                using(var v=Painter.Flatten(bmp,s2))store.Save(second,s2,v);
+                var s3=store.Load(third).Next(Samples.Mark(Tool.Arrow,30,30,140,90,5,"#FFDF48"));
+                using(var v=Painter.Flatten(bmp,s3))store.Save(third,s3,v);
+            }
+            var win=new Shell(store,box,options,m=>{},k=>true,()=>{});
+            new WindowInteropHelper(win.Win).EnsureHandle();
+            LayoutWindow(win.Win,1156,754);
+
+            // 1. Disabled at 0 checked with descriptive tooltip and zero overlap across all sidebar widths
+            var selectAll=win.Get<W.Controls.CheckBox>("SelectAll");
+            var deletePicked=win.Button("DeletePicked");
+            var uncheck=win.Button("Uncheck");
+            Check(win.Items.Count==3 && win.Chosen.Count==0,"bulk-delete fixture loaded three records");
+            Check(!deletePicked.IsEnabled && (deletePicked.ToolTip as string)=="请先勾选要删除的截图" &&
+                W.Controls.ToolTipService.GetShowOnDisabled(deletePicked),
+                "DeletePicked starts disabled with helpful tooltip enabled on disabled state");
+            Check(!uncheck.IsEnabled && (uncheck.Content as string)=="已选 0 张",
+                "Uncheck shows 0 selected at initial state");
+            CheckFooterLayout(win,1156,754,"wide-260-unchecked");
+            CheckFooterLayout(win,844,522,"medium-242-unchecked");
+            CheckFooterLayout(win,780,522,"compact-214-unchecked");
+
+            // 2. Checking individual items enables DeletePicked with dynamic count tooltip
+            win.Items[0].Chosen=true;
+            Check(deletePicked.IsEnabled && (deletePicked.ToolTip as string)=="一键删除已勾选的 1 张截图（可撤回）",
+                "checking 1 item enables DeletePicked with count-1 tooltip");
+            win.Items[1].Chosen=true;
+            Check(deletePicked.IsEnabled && (deletePicked.ToolTip as string)=="一键删除已勾选的 2 张截图（可撤回）" &&
+                uncheck.IsEnabled && (uncheck.Content as string)=="取消勾选",
+                "checking 2 items updates DeletePicked tooltip and enables Uncheck");
+            CheckFooterLayout(win,1156,754,"wide-260-checked-dark");
+            CheckFooterLayout(win,844,522,"medium-242-checked-dark");
+            CheckFooterLayout(win,780,522,"compact-214-checked-dark");
+            win.SwitchTheme();
+            CheckFooterLayout(win,1156,754,"wide-260-checked-light");
+            CheckFooterLayout(win,844,522,"medium-242-checked-light");
+            CheckFooterLayout(win,780,522,"compact-214-checked-light");
+            win.SwitchTheme();
+            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+
+            // 3. Clearing selection disables DeletePicked again
+            ClickButton(uncheck);
+            Check(win.Chosen.Count==0 && !deletePicked.IsEnabled &&
+                (deletePicked.ToolTip as string)=="请先勾选要删除的截图",
+                "clicking Uncheck disables DeletePicked and resets tooltip");
+
+            // 4. Partial one-click bulk delete (2 of 3) with zero confirmation + single-click Undo restoring entire batch
+            var shotThird=win.Items[0];
+            var shotSecond=win.Items[1];
+            var shotFirst=win.Items[2];
+            string thirdFolder=shotThird.Folder,thirdPic=shotThird.Picture;
+            string secondFolder=shotSecond.Folder,secondPic=shotSecond.Picture;
+            shotThird.Chosen=true;shotSecond.Chosen=true;
+            ClickButton(deletePicked);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.Items[0]==shotFirst && win.Current==shotFirst && win.Chosen.Count==0,
+                "one-click DeletePicked removes only checked shots with zero confirmation");
+            Check(selectAll.IsChecked==false && !deletePicked.IsEnabled &&
+                (deletePicked.ToolTip as string)=="请先勾选要删除的截图" &&
+                !uncheck.IsEnabled && (uncheck.Content as string)=="已选 0 张" && !win.Button("Send").IsEnabled,
+                "one-click DeletePicked resets SelectAll, counts, DeletePicked, and Send state");
+            Check(!Directory.Exists(thirdFolder) && !File.Exists(thirdPic) &&
+                !Directory.Exists(secondFolder) && !File.Exists(secondPic) &&
+                store.TrashCount()==2 && win.UndoDepth==1,
+                "one-click DeletePicked moves all checked shots to Trash as one undoable batch");
+            Check(win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("UndoDeleteText").Text=="已删除 2 张" &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="2",
+                "one-click DeletePicked updates inline undo bar and 历史删除 badge");
+
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==3 && store.TrashCount()==0 && win.UndoDepth==0 &&
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Collapsed,
+                "single-click Undo restores entire deleted batch and clears undo bar and badge");
+            var restoredSecond=win.Items.Single(s=>s.Id==second.Id);
+            Check(restoredSecond.Edited && File.Exists(restoredSecond.Picture),
+                "restored batch preserves edited flag and managed PNG");
+            using(var rendered=store.Render(restoredSecond,false))
+                Check(Red(rendered,20,20),"restored batch retains saved annotations");
+
+            // 5. Filtered view: SelectAll selects visible filtered items and DeletePicked deletes those checked items
+            win.Filter(2);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.List.Items.Count==2,"edited filter shows only 2 edited shots");
+            ClickCheckBox(selectAll,true);
+            Check(win.Chosen.Count==2 && deletePicked.IsEnabled &&
+                (deletePicked.ToolTip as string)=="一键删除已勾选的 2 张截图（可撤回）",
+                "SelectAll in filtered view checks only visible items and enables DeletePicked");
+            ClickButton(deletePicked);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==1 && win.List.Items.Count==0 && win.Chosen.Count==0 && !deletePicked.IsEnabled &&
+                store.TrashCount()==2 && win.UndoDepth==1 &&
+                win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="2" &&
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible,
+                "DeletePicked in filtered view deletes only checked visible shots while keeping hidden items and undo accessible");
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==3 && win.List.Items.Count==2 && store.TrashCount()==0,
+                "Undo after filtered DeletePicked restores edited shots back into active edited filter");
+            win.Filter(0);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.List.Items.Count==3,"clearing filter displays all three shots");
+
+            // 6. SelectAll -> one-click DeletePicked deletes ALL shots (3 -> 0 welcome state) + single-click Undo restores all
+            ClickCheckBox(selectAll,true);
+            Check(win.Chosen.Count==3 && selectAll.IsChecked==true && deletePicked.IsEnabled &&
+                (deletePicked.ToolTip as string)=="一键删除已勾选的 3 张截图（可撤回）",
+                "SelectAll checks all 3 shots and enables DeletePicked with count-3 tooltip");
+            ClickButton(deletePicked);
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==0 && win.List.Items.Count==0 && win.Current==null && win.Output==null && win.Chosen.Count==0,
+                "SelectAll + DeletePicked deletes all shots (3->0) cleanly");
+            Check(win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.StackPanel>("NoHistory").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("HistoryEmptyText").Text=="暂无截图" &&
+                win.Get<W.Controls.TextBlock>("HistoryCount").Text=="0" &&
+                !selectAll.IsEnabled && selectAll.IsChecked==false &&
+                !deletePicked.IsEnabled && (deletePicked.ToolTip as string)=="请先勾选要删除的截图" &&
+                !uncheck.IsEnabled && (uncheck.Content as string)=="已选 0 张" && !win.Button("Send").IsEnabled,
+                "all->0 bulk delete resets footer and transitions cleanly to empty welcome state");
+            Check(win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("UndoDeleteText").Text=="已删除 3 张" &&
+                win.Button("UndoDelete").IsEnabled &&
+                win.Button("TrashHistory").Visibility==W.Visibility.Visible &&
+                win.Button("TrashHistory").IsEnabled &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.TextBlock>("TrashBadgeText").Text=="3" &&
+                store.TrashCount()==3 && win.UndoDepth==1,
+                "all->0 bulk delete keeps Undo bar and 历史删除 button and badge accessible");
+            CheckFooterLayout(win,1156,754,"empty-wide-260");
+            CheckFooterLayout(win,780,522,"empty-compact-214");
+            win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+
+            ClickButton(win.Button("UndoDelete"));
+            LayoutWindow(win.Win,1156,754);
+            Check(win.Items.Count==3 && win.Current!=null &&
+                win.Get<W.Controls.Grid>("Editor").Visibility==W.Visibility.Visible &&
+                win.Get<W.Controls.Grid>("Empty").Visibility==W.Visibility.Collapsed &&
+                win.Items[0].Id==third.Id && win.Items[1].Id==second.Id && win.Items[2].Id==first.Id &&
+                store.TrashCount()==0 && win.UndoDepth==0 &&
+                win.Get<W.Controls.Border>("UndoDeleteBar").Visibility==W.Visibility.Collapsed &&
+                win.Get<W.Controls.Border>("TrashBadge").Visibility==W.Visibility.Collapsed &&
+                selectAll.IsEnabled && selectAll.IsChecked==false && !deletePicked.IsEnabled,
+                "single-click Undo from all->0 welcome state restores all 3 shots in order and reopens editor");
+            win.ReleasePhoto();
+        }
+        static RenderTargetBitmap RenderElement(W.FrameworkElement element,int width,int height)
+        {
+            for(int pass=0;pass<3;pass++)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+                element.InvalidateMeasure();
+                element.Measure(new W.Size(width,height));
+                element.Arrange(new W.Rect(0,0,width,height));
+                element.UpdateLayout();
+            }
+            var target=new RenderTargetBitmap(width,height,96,96,W.Media.PixelFormats.Pbgra32);
+            target.Render(element);
+            return target;
+        }
+        static void SavePinShowcase(string name,bool night,PinWindow primary,PinWindow secondary)
+        {
+            const int canvasW=960,canvasH=580;
+            var root=new W.Controls.Grid{
+                Width=canvasW,Height=canvasH,
+                Background=UI.Paint(night?"#0D1520":"#E8EFF3"),
+                UseLayoutRounding=true
+            };
+            // Subtle simulated underlying desktop app window so pinned windows clearly float above it
+            var appCard=new W.Controls.Border{
+                Width=540,Height=360,HorizontalAlignment=W.HorizontalAlignment.Left,VerticalAlignment=W.VerticalAlignment.Top,
+                Margin=new W.Thickness(42,36,0,0),CornerRadius=new W.CornerRadius(10),
+                Background=UI.Paint(night?"#151F2E":"#FFFFFF"),
+                BorderBrush=UI.Paint(night?"#253447":"#CFDCE1"),BorderThickness=new W.Thickness(1)
+            };
+            var appStack=new W.Controls.StackPanel{Margin=new W.Thickness(18,14,18,14)};
+            var appTitle=new W.Controls.TextBlock{
+                Text="桌面窗口（底层参考窗口）",FontFamily=UI.Font,FontSize=13,FontWeight=W.FontWeights.SemiBold,
+                Foreground=UI.Paint(night?"#8FA5B8":"#5C747E"),Margin=new W.Thickness(0,0,0,12)
+            };
+            appStack.Children.Add(appTitle);
+            for(int i=0;i<7;i++)
+            {
+                appStack.Children.Add(new W.Controls.Border{
+                    Height=12,Width=i%2==0?420:320,HorizontalAlignment=W.HorizontalAlignment.Left,
+                    Margin=new W.Thickness(0,0,0,14),CornerRadius=new W.CornerRadius(4),
+                    Background=UI.Paint(night?"#1E2C3E":"#EBF1F4")
+                });
+            }
+            appCard.Child=appStack;
+            root.Children.Add(appCard);
+
+            var secondRoot=(W.FrameworkElement)secondary.Content;
+            int sw=Math.Max(1,(int)Math.Ceiling(secondary.Width));
+            int sh=Math.Max(1,(int)Math.Ceiling(secondary.Height));
+            var secondBmp=RenderElement(secondRoot,sw,sh);
+            var secondImg=new W.Controls.Image{
+                Source=secondBmp,Width=sw,Height=sh,
+                HorizontalAlignment=W.HorizontalAlignment.Left,VerticalAlignment=W.VerticalAlignment.Top,
+                Margin=new W.Thickness(Math.Max(20,canvasW-sw-26),Math.Max(24,canvasH-sh-26),0,0)
+            };
+            W.Media.RenderOptions.SetBitmapScalingMode(secondImg,W.Media.BitmapScalingMode.HighQuality);
+            root.Children.Add(secondImg);
+
+            var firstRoot=(W.FrameworkElement)primary.Content;
+            int pw=Math.Max(1,(int)Math.Ceiling(primary.Width));
+            int ph=Math.Max(1,(int)Math.Ceiling(primary.Height));
+            var firstBmp=RenderElement(firstRoot,pw,ph);
+            var firstImg=new W.Controls.Image{
+                Source=firstBmp,Width=pw,Height=ph,
+                HorizontalAlignment=W.HorizontalAlignment.Left,VerticalAlignment=W.VerticalAlignment.Top,
+                Margin=new W.Thickness(64,76,0,0)
+            };
+            W.Media.RenderOptions.SetBitmapScalingMode(firstImg,W.Media.BitmapScalingMode.HighQuality);
+            root.Children.Add(firstImg);
+
+            var composite=RenderElement(root,canvasW,canvasH);
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(composite));
+            using(var f=File.Create(Path.Combine("out",name+".png"))) png.Save(f);
+        }
+        static void PinScreens(Shell win)
+        {
+            var previewPins=new PinManager();
+            bool wasNight=UI.Night;
+            try
+            {
+                var firstBmp=win.RenderPinnedBitmap(win.Items[0]);
+                var secondBmp=win.RenderPinnedBitmap(win.Items[1]);
+                var pin1=previewPins.Pin(firstBmp,win.Items[0].FileLabel,win.Items[0].Id,new W.Point(340,260));
+                var pin2=previewPins.Pin(secondBmp,win.Items[1].FileLabel,win.Items[1].Id,new W.Point(640,360));
+                double s1=Math.Min(1.0,Math.Min(460.0/Math.Max(1,firstBmp.PixelWidth),300.0/Math.Max(1,firstBmp.PixelHeight)));
+                double s2=Math.Min(1.0,Math.Min(360.0/Math.Max(1,secondBmp.PixelWidth),240.0/Math.Max(1,secondBmp.PixelHeight)));
+                pin1.SetScale(s1,null,false);
+                pin2.SetScale(s2,null,false);
+                pin1.SetOverlayVisibleForPreview(true,true);
+                pin2.SetOverlayVisibleForPreview(false,false);
+                UI.ChangeTheme(true);previewPins.ApplyTheme();
+                SavePinShowcase("pin-dark",true,pin1,pin2);
+                UI.ChangeTheme(false);previewPins.ApplyTheme();
+                SavePinShowcase("pin-light",false,pin1,pin2);
+            }
+            finally
+            {
+                previewPins.CloseAll();
+                if(UI.Night!=wasNight) UI.ChangeTheme(wasNight);
+            }
+        }
+        static bool HasRedPixel(BitmapSource src)
+        {
+            if(src==null)return false;
+            var converted=src.Format==W.Media.PixelFormats.Pbgra32 || src.Format==W.Media.PixelFormats.Bgra32
+                ?src:new FormatConvertedBitmap(src,W.Media.PixelFormats.Bgra32,null,0);
+            int w=converted.PixelWidth,h=converted.PixelHeight,stride=w*4;
+            var pixels=new byte[stride*h];
+            converted.CopyPixels(pixels,stride,0);
+            for(int i=0;i<pixels.Length;i+=4)
+                if(pixels[i+2]>220 && pixels[i+1]<35 && pixels[i]<35) return true;
+            return false;
+        }
+        static void CheckBottomBarLayout(Shell win,double width,double height,string mode)
+        {
+            win.AdaptTo(width);LayoutWindow(win.Win,width,height);
+            var parent=(W.FrameworkElement)win.Win.Content;
+            var nameBox=win.Get<W.Controls.TextBox>("ShotName");
+            var delBtn=win.Button("Delete");
+            var pinBtn=win.Button("Pin");
+            var saveBtn=win.Button("Save");
+            var copyBtn=win.Button("Copy");
+            Check(pinBtn.Visibility==W.Visibility.Visible && pinBtn.IsEnabled &&
+                pinBtn.ActualWidth>=(width<810?42:68) && pinBtn.ActualHeight>=34,
+                "bottom bar Pin button visible and sized cleanly in "+mode);
+            double nameRight=nameBox.TranslatePoint(new W.Point(nameBox.ActualWidth,0),parent).X;
+            double delLeft=delBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            double delRight=delBtn.TranslatePoint(new W.Point(delBtn.ActualWidth,0),parent).X;
+            double pinLeft=pinBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            double pinRight=pinBtn.TranslatePoint(new W.Point(pinBtn.ActualWidth,0),parent).X;
+            double saveLeft=saveBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            double saveRight=saveBtn.TranslatePoint(new W.Point(saveBtn.ActualWidth,0),parent).X;
+            double copyLeft=copyBtn.TranslatePoint(new W.Point(0,0),parent).X;
+            double copyRight=copyBtn.TranslatePoint(new W.Point(copyBtn.ActualWidth,0),parent).X;
+            Check(nameRight<=delLeft+40.0 && delRight<=pinLeft+0.5 && pinRight<=saveLeft+0.5 &&
+                saveRight<=copyLeft+0.5 && copyRight<=width+0.5,
+                "bottom bar Delete/Pin/Save/Copy stay strictly ordered and unclipped in "+mode);
+        }
+        static List<string> MenuHeaders(Menu menu)
+        {
+            return menu.Popup.Items.OfType<W.Controls.MenuItem>()
+                .Select(m=>m.Header as string).Where(s=>!String.IsNullOrEmpty(s)).ToList();
+        }
+        static void PumpIdle()
+        {
+            Dispatcher.CurrentDispatcher.Invoke(new Action(()=>{}),DispatcherPriority.ApplicationIdle);
+        }
+        static void PinIntegrationTests()
+        {
+            string data=Path.Combine(home,"pin-integration");
+            var store=new HistoryStore(data);
+            var options=Preferences.Load(data);
+            var box=new Outbox(data,store);
+            var start=DateTime.Today.AddHours(11).ToUniversalTime();
+            Shot shot1,shot2,shot3;
+            using(var bmp=Solid(320,200))
+            {
+                shot3=store.Create(bmp,start);
+                shot2=store.Create(bmp,start.AddSeconds(10));
+                shot1=store.Create(bmp,start.AddSeconds(20));
+                var edited=store.Load(shot1).Next(Samples.Mark(Tool.Box,24,24,140,110,6,"#FF0000"));
+                using(var v=Painter.Flatten(bmp,edited)) store.Save(shot1,edited,v);
+            }
+            var pins=new PinManager();
+            var win=new Shell(store,box,options,m=>{},k=>true,()=>{},null,null,pins);
+            win.Win.ShowInTaskbar=false;
+            win.Win.WindowStartupLocation=W.WindowStartupLocation.Manual;
+            win.Win.Left=80;win.Win.Top=80;
+            try
+            {
+                new WindowInteropHelper(win.Win).EnsureHandle();
+                // 1. Wide & compact layout non-overlap check on bottom bar with new Pin button
+                CheckBottomBarLayout(win,1156,754,"pin-wide-1156");
+                CheckBottomBarLayout(win,1080,690,"pin-light-1080");
+                CheckBottomBarLayout(win,844,522,"pin-compact-844");
+                CheckBottomBarLayout(win,780,522,"pin-narrow-780");
+                win.AdaptTo(1156);LayoutWindow(win.Win,1156,754);
+
+                // 2. Bottom bar Pin button pins current edited screenshot (annotations + flushed typing included, zero disk lock)
+                win.ChooseTool(Tool.Text);win.StartTyping(new Point(40,120));
+                var textBox=win.Get<W.Controls.Grid>("Surface").Children.OfType<W.Controls.Canvas>()
+                    .SelectMany(c=>c.Children.OfType<W.Controls.TextBox>()).Single();
+                textBox.Text="置顶测试";
+                ClickButton(win.Button("Pin"));
+                PumpIdle();
+                Check(pins.Count==1,"clicking bottom bar Pin button creates one floating pin window");
+                var firstPin=pins.Pins[0];
+                Check(firstPin.SourceImage!=null && firstPin.SourceImage.IsFrozen && HasRedPixel(firstPin.SourceImage),
+                    "pinned image is frozen in memory and contains edited annotations");
+                Check(store.Load(win.Current).Steps.Any(st=>st.Kind==Tool.Text && st.Text=="置顶测试"),
+                    "pinning current image flushes in-progress text annotation");
+                // Deleting the source shot while pinned must NOT hit any file lock
+                var pinnedShot=win.Items[0];
+                win.DeleteShots(new[]{pinnedShot});
+                Check(win.Items.Count==2 && pins.Count==1 && !firstPin.IsClosed,
+                    "deleting source shot succeeds with zero disk lock while pin remains open");
+                win.UndoLastDelete();
+                LayoutWindow(win.Win,1156,754);
+                Check(win.Items.Count==3,"undo restores shot after pin non-lock check");
+                pins.CloseAll();
+                Check(pins.Count==0,"CloseAll clears baseline pin before drag tests");
+
+                // 3. History card exclusion check (CheckBox & DeleteItem must NOT start pin drag)
+                var row0=win.List.ItemContainerGenerator.ContainerFromItem(win.Items[0]) as W.Controls.ListBoxItem;
+                row0.ApplyTemplate();row0.UpdateLayout();
+                var cb0=FindChild<W.Controls.CheckBox>(row0);
+                var del0=FindChild<W.Controls.Button>(row0,"DeleteItem");
+                cb0.RaiseEvent(new W.Input.MouseButtonEventArgs(W.Input.Mouse.PrimaryDevice,0,W.Input.MouseButton.Left){
+                    RoutedEvent=W.UIElement.PreviewMouseLeftButtonDownEvent,Source=cb0});
+                win.UpdatePinDrag(new W.Point(100,100),new W.Point(500,300),true);
+                Check(!win.IsPinDragActive,"pressing CheckBox inside history card never starts pin drag");
+                del0.RaiseEvent(new W.Input.MouseButtonEventArgs(W.Input.Mouse.PrimaryDevice,0,W.Input.MouseButton.Left){
+                    RoutedEvent=W.UIElement.PreviewMouseLeftButtonDownEvent,Source=del0});
+                win.UpdatePinDrag(new W.Point(100,100),new W.Point(500,300),true);
+                Check(!win.IsPinDragActive,"pressing DeleteItem button inside history card never starts pin drag");
+
+                // 4. Single history card drag-out simulation (inside cancels cleanly; outside pins at drop coords)
+                win.BeginHistoryCardPress(win.Items[1],new W.Point(80,220));
+                win.UpdatePinDrag(new W.Point(83,222),new W.Point(163,302),false);
+                Check(!win.IsPinDragActive,"movement under drag threshold keeps normal click untouched");
+                win.UpdatePinDrag(new W.Point(96,232),new W.Point(176,312),false);
+                Check(win.IsPinDragActive && win.PinDragGhostBadge=="拖出窗口外桌面置顶",
+                    "dragging single card past threshold inside window shows drag-out ghost prompt");
+                win.UpdatePinDrag(new W.Point(96,232),new W.Point(620,340),true);
+                Check(win.PinDragGhostBadge=="松开即可桌面置顶",
+                    "dragging single card outside window updates ghost badge to release-to-pin");
+                var canceled=win.CompletePinDrag(new W.Point(200,260),false);
+                Check(canceled.Count==0 && pins.Count==0 && !win.IsPinDragActive,
+                    "releasing drag back inside main window cancels cleanly with zero pins");
+
+                var dropSingle=new W.Point(560,340);
+                win.BeginHistoryCardPress(win.Items[1],new W.Point(80,220));
+                win.UpdatePinDrag(new W.Point(100,240),dropSingle,true);
+                var singlePinned=win.CompletePinDrag(dropSingle,true);
+                PumpIdle();
+                Check(singlePinned.Count==1 && pins.Count==1,"releasing single history card outside window creates one pin");
+                double pinCenterX=singlePinned[0].Left+singlePinned[0].Width/2.0;
+                double pinCenterY=singlePinned[0].Top+singlePinned[0].Height/2.0;
+                Check(Math.Abs(pinCenterX-dropSingle.X)<80 && Math.Abs(pinCenterY-dropSingle.Y)<80,
+                    "dropped single pin opens near cursor release position");
+
+                // 5. Multi-checked batch drag-out simulation (2+ checked items drag together; unchecked item drags solo)
+                win.ClearChosen();
+                win.Items[0].Chosen=true;
+                win.Items[1].Chosen=true;
+                Check(win.Chosen.Count==2,"two history cards checked for multi-pin drag");
+                win.BeginHistoryCardPress(win.Items[0],new W.Point(80,180));
+                win.UpdatePinDrag(new W.Point(100,200),new W.Point(180,280),false);
+                Check(win.IsPinDragActive && win.PinDragGhostBadge=="拖出窗口外置顶 2 张",
+                    "dragging checked card inside window shows batch count prompt");
+                var dropBatch=new W.Point(680,360);
+                win.UpdatePinDrag(new W.Point(100,200),dropBatch,true);
+                Check(win.PinDragGhostBadge=="松开即可置顶 2 张",
+                    "dragging checked card outside window shows 松开即可置顶 2 张");
+                var batchPinned=win.CompletePinDrag(dropBatch,true);
+                PumpIdle();
+                Check(batchPinned.Count==2 && pins.Count==3,
+                    "releasing multi-checked drag outside window creates all checked pins simultaneously");
+                Check(Math.Abs(batchPinned[0].Left-batchPinned[1].Left)>5 || Math.Abs(batchPinned[0].Top-batchPinned[1].Top)>5,
+                    "multi-pinned windows cascade to distinct positions");
+
+                // Dragging an UNCHECKED card while 2 others are checked drags ONLY that 1 card
+                win.BeginHistoryCardPress(win.Items[2],new W.Point(80,300));
+                win.UpdatePinDrag(new W.Point(100,320),new W.Point(480,320),true);
+                Check(win.IsPinDragActive && win.PinDragGhostBadge=="松开即可桌面置顶",
+                    "dragging an unchecked card while others are checked drags only that single card");
+                win.CancelPinDrag();
+
+                // 6. Editor canvas Pan drag-out vs Arrow drawing tool safety
+                win.ChooseTool(Tool.Arrow);
+                win.BeginCanvasPanPress(new W.Point(420,300));
+                win.UpdatePinDrag(new W.Point(460,340),new W.Point(1400,400),true);
+                Check(!win.IsPinDragActive,"editor canvas in Arrow tool never triggers pin drag");
+                win.ChooseTool(Tool.Pan);
+                win.BeginCanvasPanPress(new W.Point(420,300));
+                win.UpdatePinDrag(new W.Point(460,340),new W.Point(540,380),false);
+                Check(!win.IsPinDragActive,"editor canvas in Pan mode keeps normal panning inside main window");
+                var dropCanvas=new W.Point(740,420);
+                win.UpdatePinDrag(new W.Point(460,340),dropCanvas,true);
+                Check(win.IsPinDragActive && win.PinDragGhostBadge=="松开即可桌面置顶",
+                    "editor canvas in Pan mode transitions to PinDragGhost once dragged outside window");
+                var canvasPinned=win.CompletePinDrag(dropCanvas,true);
+                Check(canvasPinned.Count==1 && pins.Count==4,"releasing Pan canvas drag outside window pins current image");
+                win.ChooseTool(Tool.Arrow);
+
+                // 7. Pin button drag-out also drops at cursor without double-pinning, resists child LostMouseCapture bubbling,
+                // cancels on Win LostMouseCapture, and leaves subsequent Pin button clicks working cleanly
+                var dropBtn=new W.Point(520,420);
+                win.BeginPinButtonPress(new W.Point(800,720));
+                win.UpdatePinDrag(new W.Point(820,735),dropBtn,true);
+                Check(win.IsPinDragActive && win.PinDragGhostBadge=="松开即可桌面置顶",
+                    "dragging Pin button past threshold starts PinDragGhost");
+                // Bubbled LostMouseCapture from child Pin button or ListBoxItem must NOT cancel active drag
+                var childLost=new W.Input.MouseEventArgs(W.Input.Mouse.PrimaryDevice,0){
+                    RoutedEvent=W.UIElement.LostMouseCaptureEvent,Source=win.Button("Pin")};
+                win.Button("Pin").RaiseEvent(childLost);
+                Check(win.IsPinDragActive,"child Pin button LostMouseCapture bubbling does not cancel active pin drag");
+                var rowLost=new W.Input.MouseEventArgs(W.Input.Mouse.PrimaryDevice,0){
+                    RoutedEvent=W.UIElement.LostMouseCaptureEvent,Source=row0};
+                row0.RaiseEvent(rowLost);
+                Check(win.IsPinDragActive,"child history row LostMouseCapture bubbling does not cancel active pin drag");
+                var btnPinned=win.CompletePinDrag(dropBtn,true);
+                Check(btnPinned.Count==1 && pins.Count==5,"releasing Pin button drag outside pins current image");
+                // Immediate next Click on Pin button must NOT be swallowed by stale suppressPinClick
+                ClickButton(win.Button("Pin"));
+                PumpIdle();
+                Check(pins.Count==6,"subsequent Pin button click works immediately after a Pin button drag");
+                pins.Pins[pins.Count-1].ClosePin();
+                PumpIdle();
+                Check(pins.Count==5,"cleaned up extra pin after post-drag click regression check");
+                // Win itself losing mouse capture MUST cancel an active pin drag and still leave next Pin click working
+                win.BeginPinButtonPress(new W.Point(800,720));
+                win.UpdatePinDrag(new W.Point(820,735),dropBtn,true);
+                Check(win.IsPinDragActive,"active drag armed before Win LostMouseCapture test");
+                var winLost=new W.Input.MouseEventArgs(W.Input.Mouse.PrimaryDevice,0){
+                    RoutedEvent=W.UIElement.LostMouseCaptureEvent,Source=win.Win};
+                win.Win.RaiseEvent(winLost);
+                Check(!win.IsPinDragActive,"Win LostMouseCapture itself cancels active pin drag cleanly");
+                ClickButton(win.Button("Pin"));
+                PumpIdle();
+                Check(pins.Count==6,"Pin button click works immediately after drag canceled via LostMouseCapture");
+                pins.Pins[pins.Count-1].ClosePin();
+                PumpIdle();
+                Check(pins.Count==5,"restored baseline 5 pins after LostMouseCapture regression checks");
+
+                // 8. Context menus, Manage (...) menu, and Tray menu counts + individual close vs CloseAll
+                var listHeaders=MenuHeaders(win.BuildListMenu(win.Items[0]));
+                Check(listHeaders.Contains("置顶到桌面") && listHeaders.Contains("置顶所选 (2)"),
+                    "history right-click menu exposes 置顶到桌面 and 置顶所选 (N)");
+                var manageHeaders=MenuHeaders(win.BuildManageMenu());
+                Check(manageHeaders.Contains("置顶所选 (2)") && manageHeaders.Contains("关闭所有置顶 (5)"),
+                    "manage menu exposes 置顶所选 (N) and 关闭所有置顶 (N)");
+                using(var trayItem=new Forms.ToolStripMenuItem())
+                using(var traySep=new Forms.ToolStripSeparator())
+                {
+                    DesktopApp.SyncPinTrayMenu(trayItem,traySep,pins);
+                    Check(trayItem.Available && traySep.Available && trayItem.Text=="关闭所有置顶 (5)",
+                        "tray menu shows 关闭所有置顶 (N) when pins are active");
+                    pins.Pins[0].ClosePin();
+                    PumpIdle();
+                    DesktopApp.SyncPinTrayMenu(trayItem,traySep,pins);
+                    Check(pins.Count==4 && trayItem.Available && trayItem.Text=="关闭所有置顶 (4)" &&
+                        MenuHeaders(win.BuildManageMenu()).Contains("关闭所有置顶 (4)"),
+                        "closing an individual pin decrements counts across tray and manage menus");
+
+                    // 9. Hiding & minimizing main Shell window keeps pinned windows visible & topmost
+                    win.Win.Show();
+                    PumpIdle();
+                    var survivor=pins.Pins[0];
+                    win.Win.WindowState=W.WindowState.Minimized;
+                    PumpIdle();
+                    Check(survivor.IsVisible && !survivor.IsClosed && survivor.Owner==null && !survivor.ShowInTaskbar &&
+                        survivor.IsTopmostExStyle() && survivor.IsToolWindowExStyle(),
+                        "minimizing main Shell window keeps unowned pinned windows visible and topmost");
+                    win.Win.WindowState=W.WindowState.Normal;
+                    win.HideToTray();
+                    PumpIdle();
+                    Check(!win.Win.IsVisible && survivor.IsVisible && !survivor.IsClosed && survivor.IsTopmostExStyle(),
+                        "hiding main Shell window to tray keeps pinned windows visible and topmost");
+
+                    // 10. Auto-hide pinned windows during capture and exact geometry/scale/topmost restore on completion & cancel/error
+                    survivor.MoveBy(25,-15);
+                    survivor.SetScale(0.75,null,false);
+                    PumpIdle();
+                    double savedLeft=survivor.Left,savedTop=survivor.Top,savedW=survivor.Width,savedH=survivor.Height,savedScale=survivor.CurrentScale;
+                    int savedCount=pins.Count;
+                    bool hiddenDuringCapture=false;
+                    int countDuringCapture=0;
+                    DesktopCapture.WithPinsHiddenForCapture(pins,()=>{
+                        hiddenDuringCapture=pins.HiddenForCapture && !survivor.IsVisible && !survivor.IsClosed;
+                        countDuringCapture=pins.Count;
+                        return true;
+                    });
+                    PumpIdle();
+                    Check(hiddenDuringCapture && countDuringCapture==savedCount,
+                        "capture auto-hides all pinned windows before screen grab without altering PinManager.Count");
+                    Check(!pins.HiddenForCapture && survivor.IsVisible && !survivor.IsClosed && survivor.IsTopmostExStyle() &&
+                        Math.Abs(survivor.Left-savedLeft)<0.5 && Math.Abs(survivor.Top-savedTop)<0.5 &&
+                        Math.Abs(survivor.Width-savedW)<0.5 && Math.Abs(survivor.Height-savedH)<0.5 &&
+                        Math.Abs(survivor.CurrentScale-savedScale)<0.001,
+                        "capture completion restores pinned windows with exact geometry, scale, and WS_EX_TOPMOST");
+
+                    bool threw=false;
+                    try
+                    {
+                        DesktopCapture.WithPinsHiddenForCapture<bool>(pins,()=>{throw new InvalidOperationException("simulated cancel/error");});
+                    }
+                    catch(InvalidOperationException){threw=true;}
+                    PumpIdle();
+                    Check(threw && !pins.HiddenForCapture && survivor.IsVisible && survivor.IsTopmostExStyle() &&
+                        Math.Abs(survivor.Left-savedLeft)<0.5 && Math.Abs(survivor.Top-savedTop)<0.5 &&
+                        Math.Abs(survivor.Width-savedW)<0.5 && Math.Abs(survivor.Height-savedH)<0.5,
+                        "capture cancel/error restores pinned windows via finally with exact geometry and topmost");
+
+                    // Theme toggle propagates to active pins cleanly
+                    win.SwitchTheme();
+                    win.SwitchTheme();
+                    Check(survivor.IsVisible && survivor.IsTopmostExStyle(),"theme toggle refreshes active pins cleanly");
+
+                    // CloseAll updates menus cleanly
+                    pins.CloseAll();
+                    PumpIdle();
+                    DesktopApp.SyncPinTrayMenu(trayItem,traySep,pins);
+                    Check(pins.Count==0 && !trayItem.Available && !traySep.Available &&
+                        !MenuHeaders(win.BuildManageMenu()).Any(h=>h.StartsWith("关闭所有置顶")),
+                        "CloseAll removes 关闭所有置顶 from tray and manage menus");
+                }
+            }
+            finally
+            {
+                pins.CloseAll();
+                PinManager.Shared.CloseAll();
+                win.ReleasePhoto();
+                win.Quitting=true;
+                if(win.Win.IsLoaded || win.Win.IsVisible) win.Win.Close();
+            }
+        }
+        static void SaveInlineEditorShowcase(string name,bool night,InlineEditorWindow editor)
+        {
+            var editorRoot=(W.FrameworkElement)editor.Content;
+            int ew=Math.Max(1,(int)Math.Ceiling(editor.Width));
+            int eh=Math.Max(1,(int)Math.Ceiling(editor.Height));
+            var editorBmp=RenderElement(editorRoot,ew,eh);
+
+            int canvasW=Math.Max(820,ew+110);
+            int canvasH=Math.Max(568,eh+120);
+            var root=new W.Controls.Grid{
+                Width=canvasW,Height=canvasH,
+                Background=UI.Paint(night?"#0C141E":"#E7EEF2"),
+                UseLayoutRounding=true
+            };
+            var bgCard=new W.Controls.Border{
+                Width=canvasW-96,Height=canvasH-76,
+                HorizontalAlignment=W.HorizontalAlignment.Left,VerticalAlignment=W.VerticalAlignment.Top,
+                Margin=new W.Thickness(48,32,0,0),CornerRadius=new W.CornerRadius(10),
+                Background=UI.Paint(night?"#131D2B":"#FFFFFF"),
+                BorderBrush=UI.Paint(night?"#233346":"#CFDCE1"),BorderThickness=new W.Thickness(1)
+            };
+            var bgStack=new W.Controls.StackPanel{Margin=new W.Thickness(20,14,20,16)};
+            bgStack.Children.Add(new W.Controls.TextBlock{
+                Text="桌面工作区（中键框选就地浮窗编辑 · 工具栏位于图片下方）",
+                FontFamily=UI.Font,FontSize=12.5,FontWeight=W.FontWeights.SemiBold,
+                Foreground=UI.Paint(night?"#7C93A8":"#5D757F"),Margin=new W.Thickness(0,0,0,14)
+            });
+            for(int i=0;i<6;i++)
+            {
+                bgStack.Children.Add(new W.Controls.Border{
+                    Height=11,Width=i%2==0?canvasW-220:canvasW-320,
+                    HorizontalAlignment=W.HorizontalAlignment.Left,
+                    Margin=new W.Thickness(0,0,0,16),CornerRadius=new W.CornerRadius(4),
+                    Background=UI.Paint(night?"#1B293B":"#ECF2F5")
+                });
+            }
+            bgCard.Child=bgStack;
+            root.Children.Add(bgCard);
+
+            var editorImg=new W.Controls.Image{
+                Source=editorBmp,Width=ew,Height=eh,
+                HorizontalAlignment=W.HorizontalAlignment.Center,VerticalAlignment=W.VerticalAlignment.Top,
+                Margin=new W.Thickness(0,68,0,0)
+            };
+            W.Media.RenderOptions.SetBitmapScalingMode(editorImg,W.Media.BitmapScalingMode.HighQuality);
+            root.Children.Add(editorImg);
+
+            var composite=RenderElement(root,canvasW,canvasH);
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(composite));
+            using(var f=File.Create(Path.Combine("out",name+".png"))) png.Save(f);
+        }
+        static void InlineEditorScreens(Preferences options)
+        {
+            string data=Path.Combine(home,"visual-inline");
+            var store=new HistoryStore(data);
+            var batch=new ClipBatch{SuppressToast=true,StagingDirectory=Path.Combine(data,"ClipStaging")};
+            var pins=new PinManager();
+            bool wasNight=UI.Night;
+            InlineEditorWindow editor=null;
+            try
+            {
+                Shot sample;
+                using(var doc=Samples.Document())
+                using(var crop=Pixels.Crop(doc,new Rectangle(24,96,520,280)))
+                    sample=store.Create(crop);
+                UI.ChangeTheme(true);
+                editor=new InlineEditorWindow(store,sample,new W.Rect(140,90,520,280),batch,pins);
+                editor.AddEditForTest(Samples.Mark(Tool.Box,32,88,330,152,4,"#FF4259"));
+                editor.AddEditForTest(Samples.Mark(Tool.Arrow,438,52,338,104,4,"#FF4259"));
+                editor.SelectTool(Tool.Arrow);
+                SaveInlineEditorShowcase("inline-editor-dark",true,editor);
+                UI.ChangeTheme(false);
+                editor.ApplyTheme();
+                SaveInlineEditorShowcase("inline-editor-light",false,editor);
+            }
+            finally
+            {
+                if(editor!=null && !editor.IsClosed) editor.CancelEdit();
+                pins.CloseAll();
+                batch.CloseToast();
+                if(UI.Night!=wasNight) UI.ChangeTheme(wasNight);
+            }
+        }
+        sealed class FlowTestPicker : RegionPicker
+        {
+            public FlowTestPicker(Bitmap sample,Rectangle desktop,PickMode mode=PickMode.Smart):base(sample,desktop,mode){}
+            public void LeftDrag(Point a,Point b)
+            {
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,a.X,a.Y,0));
+                OnMouseMove(new Forms.MouseEventArgs(Forms.MouseButtons.Left,0,b.X,b.Y,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,b.X,b.Y,0));
+            }
+            public void RightDrag(Point a,Point b)
+            {
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Right,1,a.X,a.Y,0));
+                OnMouseMove(new Forms.MouseEventArgs(Forms.MouseButtons.Right,0,b.X,b.Y,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Right,1,b.X,b.Y,0));
+            }
+            public void RightClick(Point p)
+            {
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Right,1,p.X,p.Y,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Right,1,p.X,p.Y,0));
+            }
+            public void MiddleDrag(Point a,Point b)
+            {
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Middle,1,a.X,a.Y,0));
+                OnMouseMove(new Forms.MouseEventArgs(Forms.MouseButtons.Middle,0,b.X,b.Y,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Middle,1,b.X,b.Y,0));
+            }
+            public void MiddleClick(Point p)
+            {
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Middle,1,p.X,p.Y,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Middle,1,p.X,p.Y,0));
+            }
+            public void PressEscape()
+            {
+                OnKeyDown(new Forms.KeyEventArgs(Forms.Keys.Escape));
+            }
+            public void ClickDone()
+            {
+                var r=DoneButton;
+                Check(!r.IsEmpty,"Done button visible when pins are queued");
+                int cx=r.Left+r.Width/2,cy=r.Top+r.Height/2;
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,cx,cy,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,cx,cy,0));
+            }
+            public void ClickCancel()
+            {
+                var r=CancelActionButton;
+                int cx=r.Left+r.Width/2,cy=r.Top+r.Height/2;
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,cx,cy,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,cx,cy,0));
+            }
+            public void ClickTextMode()
+            {
+                var r=TextButton;
+                int cx=r.Left+r.Width/2,cy=r.Top+r.Height/2;
+                OnMouseDown(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,cx,cy,0));
+                OnMouseUp(new Forms.MouseEventArgs(Forms.MouseButtons.Left,1,cx,cy,0));
+            }
+            public void PaintToBitmap()
+            {
+                using(var bmp=new Bitmap(Math.Max(1,Width),Math.Max(1,Height)))
+                using(var g=Graphics.FromImage(bmp))
+                    OnPaint(new Forms.PaintEventArgs(g,ClientRectangle));
+            }
+        }
+        static void CaptureFlowIntegrationTests()
+        {
+            string data=Path.Combine(home,"capture-flow");
+            var store=new HistoryStore(data);
+            var options=Preferences.Load(data);
+            var box=new Outbox(data,store);
+            var pins=new PinManager();
+            var batch=new ClipBatch{SuppressToast=true,StagingDirectory=Path.Combine(data,"ClipStaging")};
+
+            DateTime clockNow=new DateTime(2026,12,29,10,0,0,DateTimeKind.Utc);
+            uint clipSeq=500u;
+            int singleCopies=0,multiCopies=0;
+            string[] lastMulti=null;
+            bool lastSingleRed=false;
+            batch.Clock=delegate{return clockNow;};
+            batch.SequenceReader=delegate{return clipSeq;};
+            batch.CopySingle=delegate(Bitmap bmp){
+                singleCopies++;
+                lastSingleRed=false;
+                for(int y=0;y<bmp.Height && !lastSingleRed;y+=2)
+                    for(int x=0;x<bmp.Width;x+=2)
+                        if(Red(bmp,x,y)){lastSingleRed=true;break;}
+                clipSeq++;
+            };
+            batch.CopyMulti=delegate(string[] paths){
+                multiCopies++;
+                lastMulti=(string[])paths.Clone();
+                clipSeq++;
+            };
+
+            var shell=new Shell(store,box,options,m=>{},k=>true,()=>{},null,null,pins);
+            shell.Win.ShowInTaskbar=false;
+            try
+            {
+                new WindowInteropHelper(shell.Win).EnsureHandle();
+                Check(!shell.Win.IsVisible,"Shell starts hidden for silent capture flow tests");
+
+                // -------------------------------------------------------------------------
+                // 1. 3-Mouse-Button RegionPicker overlay gestures & negative-origin mapping
+                // -------------------------------------------------------------------------
+                using(var canvas=new Bitmap(1024,600,System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+                {
+                    using(var g=Graphics.FromImage(canvas))
+                    {
+                        g.Clear(Color.FromArgb(242,246,248));
+                        using(var doc=Samples.TestWords()) g.DrawImageUnscaled(doc,80,140);
+                    }
+                    var desktopRect=new Rectangle(0,0,1024,600);
+
+                    // 1a. Hint bar mentions all 3 buttons without breaking Text mode pill
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        Check(p.CurrentHintText.Contains("左键") && p.CurrentHintText.Contains("右键") && p.CurrentHintText.Contains("中键"),
+                            "3-button capture overlay toolbar explains left/right/middle mouse actions");
+                        p.PaintToBitmap();
+                        p.ClickTextMode();
+                        p.LeftDrag(new Point(85,145),new Point(420,240));
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.Recognize && p.Action==CaptureAction.TextOcr,
+                            "Text mode pill remains functional with 3-button overlay");
+                    }
+
+                    // 1b. Left-drag normal region -> CopySilent
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.LeftDrag(new Point(100,260),new Point(360,420));
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.Action==CaptureAction.CopySilent &&
+                            !p.Recognize && p.Chosen==new Rectangle(100,260,260,160) && p.PinnedRegions.Count==0,
+                            "left-drag region completes with CaptureAction.CopySilent");
+                    }
+
+                    // 1c. Left-drag horizontal text swipe -> TextOcr
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.LeftDrag(new Point(230,164),new Point(317,164));
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.Recognize && p.Action==CaptureAction.TextOcr,
+                            "left horizontal swipe still triggers OCR recognition cleanly");
+                    }
+
+                    // 1d. Right-click without drag (<4px) when 0 pins queued -> cancels
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.RightClick(new Point(400,300));
+                        Check(p.DialogResult==Forms.DialogResult.Cancel && p.PinnedRegions.Count==0 && p.Chosen.IsEmpty,
+                            "right-click without drag and 0 queued pins cancels capture overlay");
+                    }
+
+                    // 1e. Continuous right-drag queues multiple regions, stays open, updates hint, and exits via Esc / right-click / Done / Cancel
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.RightDrag(new Point(60,120),new Point(260,260));
+                        Check(p.DialogResult==Forms.DialogResult.None && p.PinnedRegions.Count==1 &&
+                            p.CurrentHintText.Contains("已置顶 1 张"),
+                            "first right-drag queues pin #1, updates top hint, and stays in capture overlay");
+                        p.RightDrag(new Point(320,140),new Point(540,300));
+                        p.RightDrag(new Point(600,200),new Point(820,380));
+                        p.PaintToBitmap();
+                        Check(p.DialogResult==Forms.DialogResult.None && p.PinnedRegions.Count==3 &&
+                            p.CurrentHintText.Contains("已置顶 3 张"),
+                            "subsequent right-drags continuously queue pins #2 and #3 in same session");
+                        p.PressEscape();
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.PinnedRegions.Count==3 && p.Chosen.IsEmpty,
+                            "pressing Esc after right-drag pins finishes and returns all 3 queued pins");
+                    }
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.RightDrag(new Point(80,150),new Point(280,290));
+                        p.RightDrag(new Point(340,150),new Point(540,290));
+                        p.RightClick(new Point(620,320));
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.PinnedRegions.Count==2 && p.Chosen.IsEmpty,
+                            "right-click without drag after queueing pins finishes and returns all queued pins");
+                    }
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.RightDrag(new Point(90,150),new Point(270,280));
+                        p.ClickDone();
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.PinnedRegions.Count==1 && p.Chosen.IsEmpty,
+                            "clicking Done button on floating bar finishes and returns queued right-drag pins");
+                    }
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.RightDrag(new Point(90,150),new Point(270,280));
+                        p.ClickCancel();
+                        Check(p.DialogResult==Forms.DialogResult.Cancel && p.PinnedRegions.Count==0,
+                            "clicking Cancel button discards queued pins and exits with Cancel");
+                    }
+
+                    // 1f. Middle-drag -> InlineEdit; tiny middle-click stays in overlay; mixed right-drag + middle/left returns both
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.MiddleClick(new Point(300,300));
+                        Check(p.DialogResult==Forms.DialogResult.None,"tiny middle-click (<4px) does not finish capture");
+                        p.MiddleDrag(new Point(140,180),new Point(480,380));
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.Action==CaptureAction.InlineEdit &&
+                            !p.Recognize && p.Chosen==new Rectangle(140,180,340,200),
+                            "middle-drag (>=4px) completes with CaptureAction.InlineEdit and exact bounds");
+                    }
+                    using(var p=new FlowTestPicker(canvas,desktopRect))
+                    {
+                        p.RightDrag(new Point(60,120),new Point(240,240));
+                        p.LeftDrag(new Point(300,260),new Point(520,420));
+                        Check(p.DialogResult==Forms.DialogResult.OK && p.PinnedRegions.Count==1 &&
+                            p.Action==CaptureAction.CopySilent && p.Chosen==new Rectangle(300,260,220,160),
+                            "mixed right-drag pin + left-drag returns both queued pins and final silent capture");
+                    }
+                    using(var p=new FlowTestPicker(canvas,new Rectangle(-1920,-100,1024,600)))
+                    {
+                        p.RightDrag(new Point(50,120),new Point(250,260));
+                        p.MiddleDrag(new Point(320,160),new Point(560,340));
+                        using(var built=DesktopCapture.BuildResult(canvas,new Rectangle(-1920,-100,1024,600),p))
+                        {
+                            Check(built!=null && built.PinnedCaptures.Count==1 && built.Image!=null &&
+                                built.Action==CaptureAction.InlineEdit &&
+                                built.PinnedCaptures[0].ScreenBoundsPx==new Rectangle(-1870,20,200,140) &&
+                                built.ScreenBoundsPx==new Rectangle(-1600,60,240,180),
+                                "DesktopCapture.BuildResult preserves exact negative-origin screen bounds for queued pins and middle-drag edit");
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------------------
+                // 2. Left-drag Silent Capture orchestration (single + 60s multi-shot + tray)
+                // -------------------------------------------------------------------------
+                using(var res1=new CaptureResult{
+                    Action=CaptureAction.CopySilent,
+                    Image=Solid(300,180),
+                    ScreenBoundsPx=new Rectangle(120,100,300,180)
+                })
+                {
+                    var out1=DesktopApp.ApplyCaptureResult(res1,store,options,batch,pins,shell);
+                    Check(out1.SavedShots.Count==1 && out1.PrimaryShot!=null && store.Entries().Count()==1,
+                        "silent capture saves shot into HistoryStore");
+                    Check(!shell.Win.IsVisible && shell.Items.Count==1 && shell.Items[0].Id==out1.PrimaryShot.Id,
+                        "silent capture syncs hidden Shell list silently without showing main window");
+                    Check(batch.Count==1 && singleCopies==1 && multiCopies==0,
+                        "first silent capture copies single image via ClipBatch");
+                }
+
+                clockNow=clockNow.AddSeconds(12);
+                using(var res2=new CaptureResult{
+                    Action=CaptureAction.CopySilent,
+                    Image=Solid(280,170),
+                    ScreenBoundsPx=new Rectangle(180,140,280,170)
+                })
+                {
+                    var out2=DesktopApp.ApplyCaptureResult(res2,store,options,batch,pins,shell);
+                    Check(!shell.Win.IsVisible && shell.Items.Count==2 && shell.Items[0].Id==out2.PrimaryShot.Id,
+                        "second silent capture updates hidden Shell without showing main window");
+                    Check(batch.Count==2 && multiCopies==1 && lastMulti!=null && lastMulti.Length==2 && lastMulti.All(File.Exists),
+                        "consecutive silent capture within 60s accumulates into 2-file FileDrop batch");
+                }
+
+                using(var clipMenu=new Forms.ToolStripMenuItem())
+                {
+                    DesktopApp.SyncClipTrayMenu(clipMenu,batch);
+                    Check(clipMenu.Available && clipMenu.Text=="重置连截剪贴板 (2 张)",
+                        "tray menu shows 重置连截剪贴板 (2 张) when ClipBatch has multiple shots");
+                    batch.Reset();
+                    DesktopApp.SyncClipTrayMenu(clipMenu,batch);
+                    Check(!clipMenu.Available,"tray menu hides 重置连截剪贴板 once ClipBatch resets");
+                }
+
+                // -------------------------------------------------------------------------
+                // 3. Continuous Right-Drag Pin orchestration + pre-existing pin hide/restore
+                // -------------------------------------------------------------------------
+                double dpi=PinNative.SystemDpiScale();
+                W.Rect work=W.SystemParameters.WorkArea;
+                var existingPin=pins.Pin(Pixels.Source(Solid(180,120)),"existing","pre-pin",
+                    new W.Point(work.Left+160,work.Top+160));
+                PumpIdle();
+                double oldLeft=existingPin.Left,oldTop=existingPin.Top;
+
+                // Simulate capture hiding existing pin, capturing 3 right-drag regions, restoring existing pin, then applying result
+                CaptureResult multiPinResult=null;
+                bool hidDuringGrab=false;
+                int pxBaseX=(int)Math.Round((work.Left+120)*dpi);
+                int pxBaseY=(int)Math.Round((work.Top+120)*dpi);
+                multiPinResult=DesktopCapture.WithPinsHiddenForCapture(pins,()=>{
+                    hidDuringGrab=pins.HiddenForCapture && !existingPin.IsVisible;
+                    var r=new CaptureResult();
+                    r.PinnedCaptures.Add(new PinnedCapture(Solid(200,130),new Rectangle(pxBaseX,pxBaseY,200,130)));
+                    r.PinnedCaptures.Add(new PinnedCapture(Solid(210,140),new Rectangle(pxBaseX+260,pxBaseY+40,210,140)));
+                    r.PinnedCaptures.Add(new PinnedCapture(Solid(190,120),new Rectangle(pxBaseX+520,pxBaseY+90,190,120)));
+                    return r;
+                });
+                PumpIdle();
+                Check(hidDuringGrab && !pins.HiddenForCapture && existingPin.IsVisible &&
+                    Math.Abs(existingPin.Left-oldLeft)<0.5 && Math.Abs(existingPin.Top-oldTop)<0.5,
+                    "continuous right-drag capture hides pre-existing pin during screen grab and restores exact geometry");
+
+                batch.Reset();
+                int multiBeforePins=multiCopies;
+                using(multiPinResult)
+                {
+                    var pinOutcome=DesktopApp.ApplyCaptureResult(multiPinResult,store,options,batch,pins,shell);
+                    PumpIdle();
+                    Check(!shell.Win.IsVisible,"continuous right-drag pin does NOT show hidden Shell window");
+                    Check(pinOutcome.SavedShots.Count==3 && pinOutcome.CreatedPins.Count==3 && pins.Count==4,
+                        "continuous right-drag pins all 3 regions and saves all 3 to HistoryStore alongside existing pin");
+                    Check(batch.Count==3 && multiCopies==multiBeforePins+2 && lastMulti!=null && lastMulti.Length==3,
+                        "continuous right-drag records all 3 pinned captures into ClipBatch multi-image clipboard");
+                    // Verify each created pin lands near its exact captured screen center
+                    bool positionsAccurate=true;
+                    for(int i=0;i<3;i++)
+                    {
+                        var expectedCenter=DesktopCapture.ScreenCenterPxToDip(multiPinResult.PinnedCaptures[i].ScreenBoundsPx);
+                        var created=pinOutcome.CreatedPins[i];
+                        double actualX=created.Left+created.Width*0.5;
+                        double actualY=created.Top+created.Height*0.5;
+                        if(!created.IsVisible || !created.IsTopmostExStyle() ||
+                            Math.Abs(actualX-expectedCenter.X)>40.0 || Math.Abs(actualY-expectedCenter.Y)>40.0)
+                        {
+                            positionsAccurate=false;
+                            break;
+                        }
+                    }
+                    Check(positionsAccurate,"all 3 continuous right-drag pins open topmost at their exact selected screen positions");
+                }
+                pins.CloseAll();
+                PumpIdle();
+
+                // -------------------------------------------------------------------------
+                // 4. Middle-Drag InlineEditor orchestration (exact region, hidden Shell, edit + 完成)
+                // -------------------------------------------------------------------------
+                batch.Reset();
+                int singleBeforeInline=singleCopies;
+                int midX=(int)Math.Round((work.Left+160)*dpi);
+                int midY=(int)Math.Round((work.Top+110)*dpi);
+                int midW=(int)Math.Round(380*dpi);
+                int midH=(int)Math.Round(220*dpi);
+                using(var midRes=new CaptureResult{
+                    Action=CaptureAction.InlineEdit,
+                    Image=Solid(Math.Max(100,midW),Math.Max(80,midH)),
+                    ScreenBoundsPx=new Rectangle(midX,midY,Math.Max(100,midW),Math.Max(80,midH))
+                })
+                {
+                    var midOut=DesktopApp.ApplyCaptureResult(midRes,store,options,batch,pins,shell);
+                    PumpIdle();
+                    var ed=midOut.OpenedEditor;
+                    Check(!shell.Win.IsVisible && ed!=null && !ed.IsClosed && ed.IsVisible,
+                        "middle-drag opens InlineEditorWindow without showing hidden Shell window");
+                    var rootEl=(W.FrameworkElement)ed.Content;
+                    W.Point imgBot=ed.ImageCard.TranslatePoint(new W.Point(0,ed.ImageCard.ActualHeight),rootEl);
+                    W.Point barTop=ed.ToolbarCard.TranslatePoint(new W.Point(0,0),rootEl);
+                    Check(imgBot.Y<=barTop.Y+0.5 && ed.Left>=work.Left-0.5 && ed.Top>=work.Top-0.5 &&
+                        ed.Top+ed.Height<=work.Bottom+0.5,
+                        "middle-drag InlineEditorWindow places toolbar strictly below image inside work area");
+
+                    ed.AddEditForTest(Samples.Mark(Tool.Arrow,24,24,180,120,6,"#FF0000"));
+                    ed.CommitAndComplete();
+                    PumpIdle();
+                    Check(ed.IsClosed && ed.Outcome==InlineEditorOutcome.Completed && InlineEditorWindow.OpenCount==0,
+                        "completing InlineEditorWindow closes editor cleanly");
+                    Check(!shell.Win.IsVisible && store.Load(midOut.PrimaryShot).Modified &&
+                        batch.Count==1 && singleCopies==singleBeforeInline+1 && lastSingleRed,
+                        "completing InlineEditorWindow persists edits and copies edited image to ClipBatch without popping Shell");
+                }
+
+                // -------------------------------------------------------------------------
+                // 5. Swipe OCR orchestration (does NOT show hidden Shell) + Visible Shell silent sync
+                // -------------------------------------------------------------------------
+                bool ocrInvoked=false;
+                using(var ocrRes=new CaptureResult{
+                    Action=CaptureAction.TextOcr,
+                    Recognize=true,
+                    Image=Solid(240,48),
+                    ScreenBoundsPx=new Rectangle(200,200,240,48)
+                })
+                {
+                    var ocrOut=DesktopApp.ApplyCaptureResult(ocrRes,store,options,batch,pins,shell,bmp=>{ocrInvoked=bmp!=null;});
+                    Check(ocrOut.OpenedOcr && ocrInvoked && !shell.Win.IsVisible,
+                        "swipe OCR saves shot and launches recognition without showing hidden Shell");
+                }
+
+                // Visible Shell refreshes history list silently without changing currently open photo
+                shell.Show();
+                PumpIdle();
+                var openBefore=shell.Current;
+                int itemsBefore=shell.Items.Count;
+                using(var visRes=new CaptureResult{
+                    Action=CaptureAction.CopySilent,
+                    Image=Solid(220,140),
+                    ScreenBoundsPx=new Rectangle(120,120,220,140)
+                })
+                {
+                    var visOut=DesktopApp.ApplyCaptureResult(visRes,store,options,batch,pins,shell);
+                    Check(shell.Win.IsVisible && shell.Items.Count==itemsBefore+1 &&
+                        shell.Items[0].Id==visOut.PrimaryShot.Id && shell.Current==openBefore,
+                        "silent capture while Shell is visible refreshes history list without disrupting current photo");
+                }
+            }
+            finally
+            {
+                InlineEditorWindow.CloseAll();
+                batch.CloseToast();
+                pins.CloseAll();
+                PinManager.Shared.CloseAll();
+                shell.ReleasePhoto();
+                shell.Quitting=true;
+                if(shell.Win.IsLoaded || shell.Win.IsVisible) shell.Win.Close();
+            }
+        }
         [STAThread] public static int Main(string[] args)
         {
             Console.OutputEncoding=new UTF8Encoding(false);
@@ -762,7 +1869,7 @@ namespace ShiPing
             {
                 var app=new W.Application{ShutdownMode=W.ShutdownMode.OnExplicitShutdown};
                 UI.Load(true);
-                GeometryTests();SwipeTests();HistoryTests();StorageTests();RecordingTests();OcrTests();Screens(app,args.Contains("--screens"));ItemDeleteTests();
+                GeometryTests();SwipeTests();HistoryTests();StorageTests();RecordingTests();OcrTests();Screens(app,args.Contains("--screens"));ItemDeleteTests();BulkDeletePickedTests();PinTests.Run(Check);PinIntegrationTests();QuickCaptureTests.Run(Check);CaptureFlowIntegrationTests();
                 if(args.Contains("--video"))VideoTest(false);
                 if(args.Contains("--loopback"))VideoTest(true);
                 Console.WriteLine("PASS  "+count+" assertions.");
@@ -771,6 +1878,9 @@ namespace ShiPing
             catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
             finally
             {
+                try{InlineEditorWindow.CloseAll();}catch(Exception){}
+                try{ClipBatch.Shared.CloseToast();}catch(Exception){}
+                try{PinManager.Shared.CloseAll();}catch(Exception){}
                 string resolved=Path.GetFullPath(home);
                 if(Path.GetDirectoryName(resolved).TrimEnd('\\').Equals(Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase)
                     && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(resolved),"^ShiPingTest-[a-f0-9]{32}$"))
